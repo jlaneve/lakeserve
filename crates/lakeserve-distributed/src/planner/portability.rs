@@ -308,9 +308,16 @@ pub(crate) static OPERATORS: &[Entry] = &[
     immediate(&["IcebergCommitExec"]),
     immediate(&["IcebergProcedureExec"]),
     immediate(&["LakeProcedureExec"]),
+    // DataFusion's DML of in-memory tables.
+    immediate(&["MemDeleteExec"]),
+    immediate(&["MemUpdateExec"]),
     immediate(&["NoopSinkExec"]),
     immediate(&["RemoteCheckpointCommitExec"]),
     immediate(&["RemoteCheckpointWriteExec"]),
+    // A materialized CTE's scans read the rows that its node keeps in the process that runs it:
+    // the coordinator runs the plan.
+    immediate(&["MaterializedCteExec"]),
+    immediate(&["MaterializedCteScanExec"]),
     // Operators whose rows differ between two runs over the same rows.
     Entry::new(&["AsyncFuncExec", "async_func"])
         // Not repeatable: an asynchronous function may answer differently each time it is called.
@@ -327,6 +334,7 @@ pub(crate) static OPERATORS: &[Entry] = &[
     // Not repeatable: a stream returns its rows once.
     Entry::new(&["StreamingTableExec"]).not_repeatable(),
     // Operators that compute, in no split stage but one their requirements allow.
+    Entry::new(&["AsOfJoinExec"]).computes(),
     Entry::new(&["BoundedWindowAggExec"]).computes(),
     Entry::new(&["LambdaJoinFilterBoundaryExec"]).computes(),
     Entry::new(&["PartialSortExec"]).computes(),
@@ -347,7 +355,6 @@ pub(crate) static OPERATORS: &[Entry] = &[
     Entry::new(&["CoalesceBatchesExec"]),
     Entry::new(&["CoalesceExec"]),
     Entry::new(&["CoalescePartitionsExec"]),
-    Entry::new(&["DmlResultExec"]),
     Entry::new(&["EmptyExec"]),
     Entry::new(&["ExplainExec"]),
     Entry::new(&["ForeignExecutionPlan"]),

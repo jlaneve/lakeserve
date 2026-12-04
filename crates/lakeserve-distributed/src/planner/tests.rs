@@ -507,9 +507,7 @@ async fn workers_read_whole_bucket_groups_of_every_scan_of_a_join() {
         let groups = assignment.groups.clone().unwrap();
         let task = planner.with_splits(plan, &partitioned, assignment).unwrap();
         // The worker's plan still reads groups that line up, as distribution needs.
-        SanityCheckPlan::new()
-            .optimize(Arc::clone(&task), &ConfigOptions::default())
-            .unwrap();
+        check_plan_tree_sanity(&task, &ConfigOptions::default().optimizer).unwrap();
         let [left_groups, right_groups] = scan_groups(&task).try_into().unwrap();
         for (scan, original) in [(left_groups, &left), (right_groups, &right)] {
             assert_eq!(scan.len(), 8);

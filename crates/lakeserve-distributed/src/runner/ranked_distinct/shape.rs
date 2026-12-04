@@ -593,6 +593,7 @@ pub(super) mod tests {
         Ok(())
     }
     #[test]
+    #[expect(deprecated)]
     fn prepasses_remove_only_the_joins_own_partition_filter() -> datafusion::common::Result<()> {
         use datafusion::common::NullEquality;
         use datafusion::physical_expr::utils::conjunction;

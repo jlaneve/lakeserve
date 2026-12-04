@@ -15,7 +15,8 @@ use datafusion::physical_plan::projection::ProjectionExec;
 use datafusion::physical_plan::repartition::RepartitionExec;
 use datafusion::physical_plan::statistics::{ChildStats, StatisticsArgs};
 use datafusion::physical_plan::{
-    DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties, replace_children_if_necessary,
+    DisplayAs, DisplayFormatType, ExecutionPlan, LimitBehavior, PlanProperties,
+    replace_children_if_necessary,
 };
 
 /// Rows synthesized from Iceberg metadata, with conservative physical column statistics.
@@ -144,8 +145,8 @@ impl ExecutionPlan for IcebergMetadataScanExec {
         vec![false]
     }
 
-    fn supports_limit_pushdown(&self) -> bool {
-        true
+    fn limit_behavior(&self) -> LimitBehavior {
+        LimitBehavior::CopyToChildren
     }
 
     fn apply_expressions(

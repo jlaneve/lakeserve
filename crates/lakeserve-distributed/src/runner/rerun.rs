@@ -209,6 +209,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[expect(deprecated)]
     fn a_rerun_lets_go_of_the_dynamic_filters_of_the_first_run() {
         let side = |name: &str| {
             let schema = Arc::new(Schema::new(vec![Field::new(name, DataType::Int32, false)]));

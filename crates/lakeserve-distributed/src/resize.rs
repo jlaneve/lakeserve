@@ -10,8 +10,7 @@ use std::sync::Arc;
 use datafusion::common::Result;
 use datafusion::common::tree_node::{Transformed, TreeNode};
 use datafusion::config::ConfigOptions;
-use datafusion::physical_optimizer::PhysicalOptimizerRule;
-use datafusion::physical_optimizer::sanity_checker::SanityCheckPlan;
+use datafusion::physical_optimizer::sanity_checker::check_plan_tree_sanity;
 use datafusion::physical_plan::repartition::RepartitionExec;
 use datafusion::physical_plan::{
     Distribution, ExecutionPlan, ExecutionPlanProperties, Partitioning,
@@ -46,7 +45,7 @@ pub(crate) fn sized_for(
     if hash_inputs_differ(&resized)? {
         return Ok(plan);
     }
-    match SanityCheckPlan::new().optimize(Arc::clone(&resized), config) {
+    match check_plan_tree_sanity(&resized, &config.optimizer) {
         Ok(_) => Ok(resized),
         Err(e) => {
             log::debug!("running the plan in the partitions it was planned in: {e}");

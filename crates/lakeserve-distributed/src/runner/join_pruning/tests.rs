@@ -329,6 +329,7 @@ fn a_build_scan_keeps_the_constants_and_ordering_of_its_build() {
 }
 
 #[test]
+#[expect(deprecated)]
 fn builds_know_the_filters_they_read_from_outside_and_copies_keep_their_own() {
     use crate::test::{files, hash_join, parquet_scan_of};
     let key: PhysicalExprRef = Arc::new(Column::new("a", 0));
@@ -571,6 +572,7 @@ fn context(settings: &[(&str, &str)]) -> SessionContext {
 
 /// `keys` joined, as a build of `join_type`, to a probe table of four files of keys 0..400
 /// whose scan the join's dynamic filter reaches.
+#[expect(deprecated)]
 async fn plan_of(
     ctx: &SessionContext,
     build_keys: Vec<Option<i64>>,
@@ -719,6 +721,7 @@ async fn a_pruned_plan_answers_as_the_plan_does() {
 /// A versioned build may prune different probe files on each hit. Replacing the
 /// build at the same path, changing the join key, and an unversioned scan all miss.
 #[tokio::test]
+#[expect(deprecated)]
 async fn cached_builds_prune_the_current_probe() {
     use lakeserve_execution::reuse::ArtifactCache;
     let ctx = context(&[
@@ -912,6 +915,7 @@ async fn a_limit_cannot_reuse_keys_from_an_earlier_execution() {
 /// `fact ⋈ parent ⋈ grandparent`: the fact table (four files of keys 0..400) joined to a
 /// parent table (four files of keys 0..400 and grandparent keys `v` = 10 × key), whose scan
 /// the filter of the grandparent's join reaches; the grandparent is `keys` of `v`.
+#[expect(deprecated)]
 async fn chain_plan(ctx: &SessionContext, keys: Vec<i64>) -> Arc<dyn ExecutionPlan> {
     let store = Arc::new(InMemory::new());
     let ranges = [0..100, 100..200, 200..300, 300..400];
@@ -1136,6 +1140,7 @@ async fn substitutes_stand_in_for_the_filters_they_replace() {
 /// `join_pruning_partitioned`: its probe stays partitioned and is pruned, and it answers as the
 /// plan does.
 #[tokio::test]
+#[expect(deprecated)]
 async fn a_partitioned_join_of_a_small_build_collects_it() {
     let keys = vec![Some(150), Some(160), None, Some(350)];
     // The join of `plan_of`, partitioned by its keys into two partitions on both sides.
@@ -1256,6 +1261,7 @@ async fn a_build_past_its_byte_cap_prunes_by_its_summary() {
 
 /// A collected join whose build aggregates a scan, over a probe of four files that each hold
 /// every key 0..400, whose bounds rule none out; with `aggregate` off, the build only scans.
+#[expect(deprecated)]
 async fn build_once_plan(ctx: &SessionContext, aggregate: bool) -> Arc<dyn ExecutionPlan> {
     use datafusion::physical_plan::aggregates::{AggregateExec, AggregateMode, PhysicalGroupBy};
 

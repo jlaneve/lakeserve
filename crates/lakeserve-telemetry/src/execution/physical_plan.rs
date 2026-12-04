@@ -25,7 +25,8 @@ use datafusion::physical_plan::sort_pushdown::SortOrderPushdownResult;
 use datafusion::physical_plan::statistics::{ChildStats, StatisticsArgs};
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{
-    DisplayAs, DisplayFormatType, ExecutionPlan, InputDistributionRequirements, PlanProperties,
+    DisplayAs, DisplayFormatType, ExecutionPlan, InputDistributionRequirements, LimitBehavior,
+    PlanProperties,
 };
 use datafusion_proto::protobuf::PhysicalPlanNode;
 use fastrace::Span;
@@ -272,6 +273,10 @@ impl ExecutionPlan for TracingExec {
 
     fn supports_limit_pushdown(&self) -> bool {
         false
+    }
+
+    fn limit_behavior(&self) -> LimitBehavior {
+        LimitBehavior::Stops
     }
 
     fn with_fetch(&self, _limit: Option<usize>) -> Option<Arc<dyn ExecutionPlan>> {

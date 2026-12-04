@@ -36,7 +36,7 @@ use datafusion::datasource::source::DataSourceExec;
 use datafusion::physical_expr::expressions::{DynamicFilterPhysicalExpr, KeySetExpr};
 use datafusion::physical_expr::utils::split_conjunction;
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
-use datafusion::physical_optimizer::sanity_checker::SanityCheckPlan;
+use datafusion::physical_optimizer::sanity_checker::check_plan_tree_sanity;
 use datafusion::physical_plan::aggregates::{AggregateExec, AggregateMode};
 use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
 use datafusion::physical_plan::coop::CooperativeExec;
@@ -775,7 +775,7 @@ impl<'a> StagePlanner<'a> {
         // Scans left here lose the dynamic filters no node produces, as a partitioned join's.
         let placed = strip_orphaned_dynamic_filters(placed.data)?;
         // The cut runs after the physical optimizer: check the plan again.
-        match SanityCheckPlan::new().optimize(Arc::clone(&placed), config) {
+        match check_plan_tree_sanity(&placed, &config.optimizer) {
             Ok(_) => Ok(Some(placed)),
             Err(e) => {
                 log::warn!("not distributing a plan that fails the sanity check once cut: {e}");

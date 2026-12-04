@@ -77,8 +77,7 @@ mod tests {
     use datafusion::datasource::MemTable;
     use datafusion::functions_window::expr_fn::row_number;
     use datafusion::logical_expr::ExprFunctionExt;
-    use datafusion::physical_optimizer::PhysicalOptimizerRule;
-    use datafusion::physical_optimizer::sanity_checker::SanityCheckPlan;
+    use datafusion::physical_optimizer::sanity_checker::check_plan_tree_sanity;
     use datafusion::physical_plan::collect;
     use datafusion::physical_plan::joins::HashJoinExec;
     use datafusion::prelude::{DataFrame, SessionConfig, SessionContext, col};
@@ -161,9 +160,7 @@ mod tests {
 
     fn sane(ctx: &SessionContext, plan: &Arc<dyn ExecutionPlan>) -> bool {
         let state = ctx.state();
-        SanityCheckPlan::new()
-            .optimize(Arc::clone(plan), state.config_options())
-            .is_ok()
+        check_plan_tree_sanity(plan, &state.config_options().optimizer).is_ok()
     }
 
     /// A window planned on the order of a partitioned join's probe side, as workers run it.

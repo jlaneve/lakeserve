@@ -109,12 +109,9 @@ fn paged(node: &Arc<dyn ExecutionPlan>, window: usize) -> Result<Option<Arc<dyn 
     };
     // Both limits keep the order of the rows they cut, which is that of the window: the same
     // for every page of it, whether or not the page has an offset.
-    let ordering = rows.output_ordering().cloned();
-    let mut cut = GlobalLimitExec::new(rows, start, Some(window));
-    cut.set_required_ordering(ordering.clone());
+    let cut = GlobalLimitExec::new(rows, start, Some(window));
     let kept = Arc::new(ReuseRowsExec::window(Arc::new(cut)));
-    let mut page = GlobalLimitExec::new(kept, skip - start, Some(fetch));
-    page.set_required_ordering(ordering);
+    let page = GlobalLimitExec::new(kept, skip - start, Some(fetch));
     Ok(Some(Arc::new(page)))
 }
 
@@ -167,15 +164,17 @@ fn widened(
 /// `node`, which cuts the first rows of its input, cutting the first `fetch` instead.
 fn fetching(node: &Arc<dyn ExecutionPlan>, fetch: usize) -> Option<Arc<dyn ExecutionPlan>> {
     if let Some(limit) = node.downcast_ref::<LocalLimitExec>() {
-        let mut widened = LocalLimitExec::new(Arc::clone(limit.input()), fetch);
-        widened.set_required_ordering(limit.required_ordering().clone());
-        return Some(Arc::new(widened));
+        return Some(Arc::new(LocalLimitExec::new(
+            Arc::clone(limit.input()),
+            fetch,
+        )));
     }
     if let Some(limit) = node.downcast_ref::<GlobalLimitExec>() {
-        let mut widened =
-            GlobalLimitExec::new(Arc::clone(limit.input()), limit.skip(), Some(fetch));
-        widened.set_required_ordering(limit.required_ordering().clone());
-        return Some(Arc::new(widened));
+        return Some(Arc::new(GlobalLimitExec::new(
+            Arc::clone(limit.input()),
+            limit.skip(),
+            Some(fetch),
+        )));
     }
     node.with_fetch(Some(fetch))
 }

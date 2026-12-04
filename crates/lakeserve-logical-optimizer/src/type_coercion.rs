@@ -1672,7 +1672,11 @@ fn coerce_union_schema_with_schema(
     inputs: &[Arc<LogicalPlan>],
     base_schema: &DFSchemaRef,
 ) -> Result<DFSchema> {
-    let mut union_datatypes = base_schema
+    // The types of the first input, coerced with the others': the union's own schema may hold
+    // DataFusion's common type of the inputs, which DataFusion infers as it builds the union.
+    let mut union_datatypes = inputs
+        .first()
+        .map_or(base_schema, |input| input.schema())
         .fields()
         .iter()
         .map(|f| f.data_type().clone())

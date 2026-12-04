@@ -606,61 +606,6 @@ impl RemoteExecutionCodec {
                     Self::encode_command_output(iceberg_commit_exec.output()),
                 )),
             })
-        } else if let Some(manifest_scan) = node.downcast_ref::<IcebergManifestScanExec>() {
-            let snapshot_json = serde_json::to_string(manifest_scan.snapshot())
-                .map_err(|e| plan_datafusion_err!("failed to encode Iceberg snapshot: {e}"))?;
-            let node = r#gen::IcebergManifestScanExecNode {
-                table_url: manifest_scan.table_url().to_string(),
-                snapshot_json,
-                pruning_json: serde_json::to_string(manifest_scan.pruning()).map_err(|error| {
-                    plan_datafusion_err!("failed to encode Iceberg pruning: {error}")
-                })?,
-            };
-            if manifest_scan.has_assignment() {
-                NodeKind::PartitionedIcebergManifestScan(node)
-            } else {
-                NodeKind::IcebergManifestScan(node)
-            }
-        } else if let Some(discovery) = node.downcast_ref::<IcebergDiscoveryExec>() {
-            let input = try_encode_physical_plan_with_converter(
-                self,
-                proto_converter,
-                discovery.input().clone(),
-            )?;
-            NodeKind::IcebergDiscovery(r#gen::IcebergDiscoveryExecNode {
-                input,
-                table_url: discovery.table_url().to_string(),
-                snapshot_id: discovery.snapshot_id(),
-                input_partition_scan: discovery.input_partition_scan(),
-            })
-        } else if let Some(scan_by_files) = node.downcast_ref::<IcebergScanByDataFilesExec>() {
-            let input = try_encode_physical_plan_with_converter(
-                self,
-                proto_converter,
-                scan_by_files.input().clone(),
-            )?;
-            let file_schema = try_encode_schema(scan_by_files.file_schema().as_ref())?;
-            NodeKind::IcebergScanByDataFiles(r#gen::IcebergScanByDataFilesExecNode {
-                input,
-                table_url: scan_by_files.table_url().to_string(),
-                file_schema,
-                projection: scan_by_files
-                    .projection()
-                    .map(|projection| projection.iter().map(|index| *index as u64).collect())
-                    .unwrap_or_default(),
-                has_projection: scan_by_files.projection().is_some(),
-                predicate: scan_by_files
-                    .predicate()
-                    .map(|predicate| {
-                        try_encode_physical_expr_with_converter(self, proto_converter, predicate)
-                    })
-                    .transpose()?,
-                limit: scan_by_files.limit().map(|limit| limit as u64),
-                input_file_projection: self.try_encode_physical_projection_exprs(
-                    scan_by_files.input_file_projection(),
-                    proto_converter,
-                )?,
-            })
         } else if let Some(relation) = node.downcast_ref::<IcebergMetadataRelationExec>() {
             NodeKind::IcebergMetadataRelation(r#gen::IcebergMetadataRelationExecNode {
                 schema: try_encode_schema(relation.original_schema().as_ref())?,

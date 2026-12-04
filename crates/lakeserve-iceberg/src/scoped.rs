@@ -92,16 +92,13 @@ pub(crate) fn is_scoped_url(url: &str) -> bool {
 /// names its store by, if it is one.
 pub fn exec_table_url(node: &Arc<dyn datafusion::physical_plan::ExecutionPlan>) -> Option<&str> {
     use crate::physical_plan::{
-        IcebergDeleteApplyExec, IcebergDiscoveryExec, IcebergManifestScanExec,
-        IcebergMetadataRelationExec, IcebergScanByDataFilesExec,
+        IcebergDeleteApplyExec, IcebergListFilesExec, IcebergMetadataRelationExec,
+        IcebergReadFilesExec,
     };
-    if let Some(exec) = node.downcast_ref::<IcebergManifestScanExec>() {
+    if let Some(exec) = node.downcast_ref::<IcebergListFilesExec>() {
         return Some(exec.table_url());
     }
-    if let Some(exec) = node.downcast_ref::<IcebergScanByDataFilesExec>() {
-        return Some(exec.table_url());
-    }
-    if let Some(exec) = node.downcast_ref::<IcebergDiscoveryExec>() {
+    if let Some(exec) = node.downcast_ref::<IcebergReadFilesExec>() {
         return Some(exec.table_url());
     }
     if let Some(exec) = node.downcast_ref::<IcebergDeleteApplyExec>() {
@@ -203,14 +200,13 @@ mod tests {
         assert!(!error.contains("SECRET"), "{error}");
     }
 
-    /// Iceberg's own scans of metadata as data name the table by its URL, which tells whether
+    /// Iceberg's listings of a snapshot's files name the table by its URL, which tells whether
     /// they read a store of a read with storage credentials of its own.
     #[test]
-    fn manifest_scans_of_scoped_tables_are_detected() {
-        use crate::datasource::predicate::Predicate;
-        use crate::physical_plan::IcebergManifestScanExec;
-        use crate::physical_plan::manifest_scan_exec::ManifestPruning;
-        use crate::spec::{Operation, Snapshot, Summary};
+    fn listings_of_scoped_tables_are_detected() {
+        use crate::datasource::scan::list_files::ListFiles;
+        use crate::physical_plan::IcebergListFilesExec;
+        use crate::spec::{FormatVersion, Operation, Schema, Snapshot, Summary};
 
         let snapshot = Snapshot::builder()
             .with_snapshot_id(1)
@@ -221,18 +217,26 @@ mod tests {
             .build()
             .unwrap();
         let scan = |url: &str| -> Arc<dyn datafusion::physical_plan::ExecutionPlan> {
-            Arc::new(IcebergManifestScanExec::new(
-                url.to_string(),
-                snapshot.clone(),
-                ManifestPruning {
-                    groups: vec![],
-                    schemas: Arc::default(),
-                    predicate: Predicate::Unknown,
+            let schema = Schema::builder().build().unwrap();
+            Arc::new(
+                IcebergListFilesExec::try_new(ListFiles {
+                    table_url: url.to_string(),
+                    snapshot: snapshot.clone(),
+                    format_version: FormatVersion::V2,
+                    schema: schema.clone(),
+                    schemas: Arc::from(vec![schema]),
                     specs: vec![],
-                    floating_field_ids: None,
+                    predicate: None,
+                    filter: None,
+                    read_schema: Arc::new(datafusion::arrow::datatypes::Schema::empty()),
                     limit: None,
-                },
-            ))
+                    top_n: None,
+                    statistics: vec![],
+                    identities: vec![],
+                    answers: None,
+                })
+                .unwrap(),
+            )
         };
         assert!(exec_reads_scoped_store(&scan(
             "s3+scoped-0000000000000001://bucket/t/"

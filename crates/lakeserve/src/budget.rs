@@ -226,6 +226,7 @@ impl MemoryBudget {
             // and as much for the frequent values that statistics files count.
             manifest_size_limit: self.iceberg_manifests as u64 - 2 * self.iceberg_written(),
             manifest_prefetch: iceberg.manifest_prefetch,
+            stream_files: iceberg.stream_files,
             position_delete_size_limit: self.iceberg_position_deletes as u64,
             written_size_limit: self.iceberg_written(),
             statistics_size_limit: self.iceberg_written(),

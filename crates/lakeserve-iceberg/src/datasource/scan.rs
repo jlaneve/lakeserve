@@ -64,8 +64,6 @@ use crate::datasource::predicate::Predicate;
 use crate::datasource::type_converter::{iceberg_field_id, iceberg_schema_to_spark_arrow};
 use crate::io::StoreContext;
 use crate::physical_plan::delete_apply_exec::IcebergDeleteApplyExec;
-use crate::physical_plan::discovery_exec::IcebergDiscoveryExec;
-use crate::physical_plan::manifest_scan_exec::{IcebergManifestScanExec, ManifestPruning};
 use crate::physical_plan::merge_metadata_exec::IcebergMergeMetadataExec;
 use crate::physical_plan::metadata_scan_exec::IcebergMetadataScanExec;
 use crate::row_level_metadata::{
@@ -80,12 +78,17 @@ use crate::spec::{DataFile, PartitionSpec, Schema, Snapshot};
 use crate::utils::conversions::{primitive_to_scalar_default, to_scalar};
 use crate::utils::{external_error, get_object_store_from_session, parse_table_uri};
 
+pub(crate) mod answered;
 mod column_groups;
 mod delete_manifests;
 pub(crate) mod files_relation;
 mod frequencies;
+pub(crate) mod list_files;
+mod listed;
+mod listing;
 mod planned_files;
 mod planning;
+pub(crate) mod read_files;
 pub(crate) mod snapshot_files;
 mod statistics;
 mod value_index;
@@ -153,8 +156,6 @@ pub struct IcebergScan {
     row_index_column_name: Option<String>,
     /// Candidate-file selection only; never a row filter on the rewrite input.
     copy_on_write_predicate: Option<Expr>,
-    /// Whether to use the metadata-as-data read path (lazy manifest scanning)
-    metadata_as_data_read: bool,
     /// Preserve physical file reads when expressions require input-file provenance.
     input_file_metadata_required: bool,
     /// Distinct counts of the snapshot's columns by field ID, from its Puffin statistics.
@@ -173,6 +174,12 @@ pub struct IcebergScan {
     /// The first rows in an order that a top-N above the scan keeps, which only some files may
     /// hold.
     top_n: Option<TopNFiles>,
+    /// The files that an aggregate over the scan answers from their metadata, which the scan
+    /// does not read.
+    unanswered: Option<Arc<list_files::Answers>>,
+    /// Whether the scan reads its files as they are listed (`true`) or from a list chosen at
+    /// planning (`false`) wherever it can, rather than by whether they are at hand.
+    streamed: Option<bool>,
     /// The store and metadata cache of a read with storage credentials of its own, whose
     /// `table_uri` names the table through that store.
     scoped: Option<crate::scoped::ScopedRead>,
@@ -264,8 +271,7 @@ impl IcebergScan {
     }
 
     pub(crate) fn metadata_aggregate_enabled(&self) -> bool {
-        !self.metadata_as_data_read
-            && self.file_column_name.is_none()
+        self.file_column_name.is_none()
             && self.row_index_column_name.is_none()
             && self.copy_on_write_predicate.is_none()
     }
@@ -348,6 +354,8 @@ impl IcebergScan {
             bloom_workload_table: None,
             file_sample: None,
             top_n: None,
+            unanswered: None,
+            streamed: None,
             scoped: None,
             partition_specs,
             default_spec_id,
@@ -356,7 +364,6 @@ impl IcebergScan {
             file_column_name: None,
             row_index_column_name: None,
             copy_on_write_predicate: None,
-            metadata_as_data_read: false,
         })
     }
 
@@ -404,6 +411,8 @@ impl IcebergScan {
             bloom_workload_table: None,
             file_sample: None,
             top_n: None,
+            unanswered: None,
+            streamed: None,
             scoped: None,
             partition_specs,
             default_spec_id,
@@ -412,13 +421,7 @@ impl IcebergScan {
             file_column_name: None,
             row_index_column_name: None,
             copy_on_write_predicate: None,
-            metadata_as_data_read: false,
         })
-    }
-
-    pub fn with_metadata_as_data_read(mut self, enabled: bool) -> Self {
-        self.metadata_as_data_read = enabled;
-        self
     }
 
     pub(crate) fn set_table_metadata(
@@ -1489,9 +1492,17 @@ impl IcebergScan {
                 .await;
         }
 
-        if self.scans_metadata_as_data() {
+        if self.unanswered.is_some() {
+            // The files an aggregate answers are left out of the listing as it is read.
             return self
-                .scan_metadata_as_data(session, projection, filters, limit)
+                .scan_listed_files(session, projection, filters, limit)
+                .await;
+        }
+        // A snapshot whose files are at hand plans its scan from them; one whose files are not
+        // lists them as the scan reads them.
+        if prepared.is_none() && self.streams_files(session, filters, limit).await? {
+            return self
+                .scan_listed_files(session, projection, filters, limit)
                 .await;
         }
 
@@ -2134,14 +2145,6 @@ impl IcebergScan {
         Ok(plan)
     }
 
-    /// Whether the scan reads metadata as data from the manifests as they stream. The stream
-    /// carries no partition tuples, so a table with identity partitions, whose missing columns
-    /// may need their constants, takes the manifest-aware scan.
-    fn scans_metadata_as_data(&self) -> bool {
-        // A sampled scan plans its files up front, where the sample chooses them.
-        self.metadata_as_data_read && self.file_sample.is_none() && !self.has_identity_partitions()
-    }
-
     /// Whether a partition spec of the table has an identity field.
     fn has_identity_partitions(&self) -> bool {
         self.partition_specs.iter().any(|spec| {
@@ -2178,9 +2181,6 @@ impl IcebergScan {
     ) -> Result<Vec<TableProviderFilterPushDown>> {
         if self.file_column_name.is_some() || self.row_index_column_name.is_some() {
             return Ok(vec![TableProviderFilterPushDown::Unsupported; filter.len()]);
-        }
-        if self.scans_metadata_as_data() {
-            return Ok(vec![TableProviderFilterPushDown::Inexact; filter.len()]);
         }
         Ok(filter
             .iter()
@@ -2444,100 +2444,6 @@ impl IcebergScan {
                 .cloned()
                 .collect(),
         )
-    }
-
-    /// The metadata-as-data scan, which defers reading the manifests to the physical plan.
-    /// Rather than load file metadata on the coordinator, an `IcebergManifestScanExec` streams
-    /// it through `IcebergDiscoveryExec`, which tags it, into `IcebergScanByDataFilesExec`,
-    /// which opens each Parquet file as its metadata arrives:
-    ///
-    /// ```text
-    /// IcebergScanByDataFilesExec   reads the rows of each file it is given
-    ///   IcebergDiscoveryExec       adds the `partition_scan` flag
-    ///     IcebergManifestScanExec  reads the manifests into a stream of file metadata
-    /// ```
-    async fn scan_metadata_as_data(
-        &self,
-        session: &dyn Session,
-        projection: Option<&Vec<usize>>,
-        filters: &[Expr],
-        limit: Option<usize>,
-    ) -> Result<Arc<dyn ExecutionPlan>> {
-        log::trace!(
-            "Using metadata-as-data scan path for table: {}",
-            self.table_uri
-        );
-
-        let table_url = parse_table_uri(&self.table_uri)?;
-        let base_store = get_object_store_from_session(session, &table_url)?;
-        let store_ctx = StoreContext::new(base_store, &table_url)?;
-        let cache = self.metadata_cache(session)?;
-        let snapshot_files = self.load_snapshot_files(&cache, &store_ctx).await?;
-        if snapshot_files.has_delete_manifests() {
-            let mut read_scan = self.clone();
-            read_scan.metadata_as_data_read = false;
-            return Box::pin(
-                read_scan.create_physical_plan(session, projection, filters, limit, None),
-            )
-            .await;
-        }
-
-        let snapshot = self.snapshot.as_ref().ok_or_else(|| {
-            datafusion::common::DataFusionError::Plan(
-                "Iceberg table has no current snapshot".to_string(),
-            )
-        })?;
-        let manifest_scan: Arc<dyn ExecutionPlan> = Arc::new(IcebergManifestScanExec::new(
-            self.table_uri.clone(),
-            snapshot.clone(),
-            ManifestPruning {
-                groups: vec![],
-                schemas: Arc::clone(&self.schema_history),
-                predicate: Predicate::conjunction(&self.schema, filters),
-                limit: limit.filter(|_| filters.is_empty()),
-                floating_field_ids: self
-                    .arrow_schema
-                    .flattened_fields()
-                    .iter()
-                    .filter(|field| field.data_type().is_floating())
-                    .map(|field| iceberg_field_id(field).ok().flatten())
-                    .collect(),
-                specs: self.partition_specs.clone(),
-            }
-            .assign_manifests(
-                snapshot_files.manifest_list().entries(),
-                session.config().target_partitions(),
-            ),
-        ));
-
-        let discovery: Arc<dyn ExecutionPlan> = Arc::new(IcebergDiscoveryExec::new(
-            manifest_scan,
-            self.table_uri.clone(),
-            snapshot.snapshot_id(),
-            false, // full data file scan, not partition-only
-        )?);
-
-        let predicate = conjunction(filters.iter().cloned())
-            .map(|predicate| {
-                simplify_expr(
-                    session,
-                    &self.arrow_schema.clone().to_dfschema()?,
-                    predicate,
-                )
-            })
-            .transpose()?;
-        let scan_exec: Arc<dyn ExecutionPlan> = Arc::new(
-            crate::physical_plan::scan_by_data_files_exec::IcebergScanByDataFilesExec::new(
-                discovery,
-                self.table_uri.clone(),
-                self.arrow_schema.clone(),
-                projection.cloned(),
-                predicate,
-                if filters.is_empty() { limit } else { None },
-            )?,
-        );
-
-        Ok(scan_exec)
     }
 }
 

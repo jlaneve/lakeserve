@@ -884,6 +884,16 @@
     Enable this to warm all data manifests in the background after a scan or local commit.
   experimental: true
 
+- key: iceberg.stream_files
+  type: boolean
+  default: "true"
+  description: |
+    Scans list their snapshot's files in the query plan. When the files are not cached yet, the
+    scan reads them as they are listed, so data files are read while later manifests are still
+    being fetched. Disable this to list every file before the query starts, as scans on a cluster
+    always do.
+  experimental: true
+
 - key: iceberg.manifest_prefetch_on_refresh
   type: boolean
   default: "true"

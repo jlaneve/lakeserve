@@ -269,6 +269,7 @@ This server's own commits and DDL update the state at once. `REFRESH TABLE` drop
 | `iceberg.storage_credentials.max_views_per_session` | `64` | Most views per session that read Iceberg tables with their own storage credentials (`CREATE TEMPORARY VIEW ... USING iceberg OPTIONS ('s3.access-key-id' ...)`). | Stable |
 | `iceberg.storage_credentials.allowed_endpoint_hosts` | `""` | Comma-separated `s3.endpoint` hosts such views may reach over plain HTTP or at non-public addresses. Other endpoints must be HTTPS at a public address, checked at view creation and on every connection. | Stable |
 | `iceberg.manifest_prefetch` | `false` | Whether all data manifests are warmed in the background after a scan or local commit. By default scans fetch only manifests whose partition summaries may match. | Experimental |
+| `iceberg.stream_files` | `true` | Whether a scan whose snapshot's files are not cached reads them as its plan lists them, so data files are read while later manifests are still fetched. It applies to the only scan of a read-only query on a single node; other scans list their files before the query starts, as every scan does when this is `false`. | Experimental |
 
 ## Telemetry
 

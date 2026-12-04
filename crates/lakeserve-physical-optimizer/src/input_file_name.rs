@@ -544,12 +544,7 @@ fn push_late_metadata_through_file_context(
         .is_some_and(|scan| scan.data_source().is::<FileScanConfig>());
     // Connector scan nodes absorb metadata through their source-local projection hook.
     // Keep this allowlist source-only: a general projection swap can cross an exchange.
-    if file_scan
-        || matches!(
-            input.name(),
-            "IcebergScanByDataFilesExec" | "IcebergDeleteApplyExec"
-        )
-    {
+    if file_scan || input.name() == "IcebergDeleteApplyExec" {
         // Preserve the lambda evaluation schema above source projection merges.
         let extracted = extract_metadata_projection(Arc::clone(&plan))?;
         if extracted.transformed {

@@ -31,6 +31,8 @@ pub struct IcebergMetadataCacheOptions {
     pub manifest_size_limit: u64,
     /// Whether scans and local commits warm all data manifests in the background.
     pub manifest_prefetch: bool,
+    /// Whether a scan whose snapshot's files are not cached reads them as its plan lists them.
+    pub stream_files: bool,
     /// The bytes of decoded position deletes, as estimated.
     pub position_delete_size_limit: u64,
     /// The bytes of the manifests and manifest lists that this process wrote, kept for the reads
@@ -54,6 +56,7 @@ impl Default for IcebergMetadataCacheOptions {
             snapshot_max_idle: Duration::from_secs(3600),
             manifest_size_limit: 4 << 30,
             manifest_prefetch: false,
+            stream_files: true,
             position_delete_size_limit: 256 << 20,
             written_size_limit: 64 << 20,
             statistics_size_limit: 64 << 20,
@@ -69,6 +72,7 @@ pub struct IcebergMetadataCache {
     pub(crate) snapshots: SnapshotCache,
     pub(crate) manifests: ManifestCache,
     pub(crate) manifest_prefetch: bool,
+    pub(crate) stream_files: bool,
     pub(crate) position_deletes: PositionDeleteCache,
     /// The manifests and manifest lists that this process wrote, by their path in the store:
     /// the reads that follow a commit, such as loading the committed snapshot's files, find them
@@ -140,6 +144,7 @@ impl IcebergMetadataCache {
                 .into(),
             manifests: manifest_cache(options.manifest_size_limit),
             manifest_prefetch: options.manifest_prefetch,
+            stream_files: options.stream_files,
             position_deletes: position_delete_cache(options.position_delete_size_limit),
             written: Cache::builder()
                 .name("iceberg-written-metadata")
@@ -330,5 +335,17 @@ impl IcebergMetadataCache {
 pub(crate) fn with_metadata_cache(config: SessionConfig) -> SessionConfig {
     config.with_extension(Arc::new(IcebergMetadataCache::new(
         &IcebergMetadataCacheOptions::default(),
+    )))
+}
+
+/// `config` with a metadata cache whose scans choose their files at planning, which tests of
+/// what planning does with them read.
+#[cfg(test)]
+pub(crate) fn with_planned_files(config: SessionConfig) -> SessionConfig {
+    config.with_extension(Arc::new(IcebergMetadataCache::new(
+        &IcebergMetadataCacheOptions {
+            stream_files: false,
+            ..Default::default()
+        },
     )))
 }

@@ -17,6 +17,7 @@ use url::Url;
 
 use super::delete_manifests::{SelectedPartitions, has_live_files};
 use super::files_relation::{MANIFEST_FETCH_CONCURRENCY, read_manifests};
+use super::listing::SnapshotListing;
 use super::planning::TopNFiles;
 use super::value_index::BoundsIndex;
 use crate::cache::IcebergMetadataCache;
@@ -377,6 +378,8 @@ pub(crate) struct SnapshotFiles {
     bounds_indexes: Mutex<HashMap<i32, Option<Arc<BoundsIndex>>>>,
     /// The files that the top-N of an unfiltered scan of the snapshot reads, by its order.
     top_n_files: Mutex<HashMap<TopNFiles, TopNSelection>>,
+    /// The snapshot's live data files as columns, once every data manifest was cached.
+    listing: OnceLock<Arc<SnapshotListing>>,
 }
 
 /// The files a top-N selects, with their data sequence numbers.
@@ -427,6 +430,7 @@ impl SnapshotFiles {
                     value_rows: Mutex::default(),
                     bounds_indexes: Mutex::default(),
                     top_n_files: Mutex::default(),
+                    listing: OnceLock::new(),
                 }))
             }
         };
@@ -519,6 +523,20 @@ impl SnapshotFiles {
     pub fn data_manifests(&self) -> &Arc<[CachedManifest]> {
         self.data
             .get_or_init(|| self.manifests(ManifestContentType::Data))
+    }
+
+    /// The snapshot's live data files as columns, if every data manifest is in `cache`: kept
+    /// with the snapshot from then on.
+    pub(crate) async fn listing(&self, cache: &ManifestCache) -> Option<Arc<SnapshotListing>> {
+        if let Some(listing) = self.listing.get() {
+            return Some(Arc::clone(listing));
+        }
+        let mut manifests = Vec::with_capacity(self.data_manifests().len());
+        for manifest in self.data_manifests().iter() {
+            manifests.push(manifest.cached_files(cache).await?);
+        }
+        let listing = Arc::new(SnapshotListing::new(manifests));
+        Some(Arc::clone(self.listing.get_or_init(|| listing)))
     }
 
     /// The delete manifests of the snapshot, built as the data manifests are.

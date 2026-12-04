@@ -166,7 +166,7 @@ impl Table {
             }
         };
         read_scan.set_table_metadata(&self.metadata)?;
-        Ok(read_scan.with_metadata_as_data_read(options.metadata_as_data_read))
+        Ok(read_scan)
     }
 
     fn select_snapshot(&self, options: &IcebergReadOptions) -> Result<Option<(Schema, Snapshot)>> {

@@ -22,7 +22,7 @@ use object_store::{
 use parquet::arrow::ArrowWriter;
 use url::Url;
 
-use super::files_relation::MANIFEST_FETCH_CONCURRENCY;
+use super::files_relation::{MANIFEST_FETCH_CONCURRENCY, MAX_SELECTION_CONCURRENCY};
 use super::tests::statistics_fixture;
 use super::{Datum, IcebergScan};
 use crate::cache::{IcebergMetadataCache, IcebergMetadataCacheOptions};
@@ -367,7 +367,7 @@ async fn run_query(
     limit: Option<usize>,
     optimize: bool,
 ) -> Result<(Vec<i32>, usize, [f64; 3])> {
-    let scan = f.scan.clone().with_metadata_as_data_read(lazy);
+    let scan = f.scan.clone().with_streamed_files(lazy);
     let start = Instant::now();
     let ms = || start.elapsed().as_secs_f64() * 1000.;
     let state = ctx.state();
@@ -451,55 +451,9 @@ async fn one_manifest_is_read_on_every_partition() -> Result<()> {
     Ok(())
 }
 
-/// Files that the filter keeps at a fixed stride, as interleaved writers leave them, are spread
-/// evenly over the partitions that share their manifest.
+/// A listing holds every file once even where the manifest list counts too few or too many.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn kept_files_at_a_stride_spread_over_partitions() -> Result<()> {
-    use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
-    use datafusion::physical_plan::ExecutionPlan;
-
-    use crate::physical_plan::IcebergManifestScanExec;
-
-    let f = fixture(1, 64, 8).await?;
-    let ctx = f.session(Duration::ZERO);
-    let plan = f
-        .scan
-        .clone()
-        .with_metadata_as_data_read(true)
-        .create_physical_plan(
-            &ctx.state(),
-            Some(&vec![0]),
-            &[col("id").gt(lit(0))],
-            None,
-            None,
-        )
-        .await?;
-    let mut manifests: Option<Arc<dyn ExecutionPlan>> = None;
-    plan.apply(|node| {
-        if node.is::<IcebergManifestScanExec>() {
-            manifests = Some(Arc::clone(node));
-            return Ok(TreeNodeRecursion::Stop);
-        }
-        Ok(TreeNodeRecursion::Continue)
-    })?;
-    let manifests = manifests
-        .ok_or_else(|| datafusion::common::DataFusionError::Internal("no manifest scan".into()))?;
-    let partitions = manifests.output_partitioning().partition_count();
-    assert_eq!(partitions, 8);
-    for partition in 0..partitions {
-        let batches: Vec<_> = manifests
-            .execute(partition, ctx.task_ctx())?
-            .try_collect()
-            .await?;
-        let files: usize = batches.iter().map(|b| b.num_rows()).sum();
-        assert_eq!(files, 1, "partition {partition}");
-    }
-    Ok(())
-}
-
-/// Slices hold every file once even where the manifest list counts too few or too many.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn slices_read_each_file_once_whatever_the_list_counts() -> Result<()> {
+async fn listings_read_each_file_once_whatever_the_list_counts() -> Result<()> {
     for listed in [0, 1, 3, 100] {
         let f = fixture_listing(2, 7, 1, |manifest| {
             manifest.added_files_count = Some(listed);
@@ -604,14 +558,15 @@ async fn streaming_scans_reuse_decoded_manifests() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dropping_a_streaming_scan_stops_its_manifest_loads() -> Result<()> {
-    let manifests = 2 * MANIFEST_FETCH_CONCURRENCY;
+    // More manifests than a listing of small ones keeps in flight.
+    let manifests = 2 * MAX_SELECTION_CONCURRENCY;
     let f = fixture(manifests, 2, 1).await?;
     let store = f.recording(Duration::from_millis(20));
     let ctx = f.session_with(store.clone(), 1);
     let plan = f
         .scan
         .clone()
-        .with_metadata_as_data_read(true)
+        .with_streamed_files(true)
         .create_physical_plan(&ctx.state(), Some(&vec![0]), &[], None, None)
         .await?;
     let mut stream = execute_stream(plan, ctx.task_ctx())?;
@@ -637,10 +592,8 @@ async fn scan_every_manifest_once_and_respect_the_global_limit() -> Result<()> {
             assert_eq!(partitions, 8);
         }
         assert_eq!(ids, (1..=11).collect::<Vec<_>>());
-        let (ids, partitions, _) = query(&f, &ctx, lazy, &[], Some(6)).await?;
-        if lazy {
-            assert_eq!(partitions, 1);
-        }
+        // The listing gives a read under a limit only the files that hold its rows.
+        let (ids, _, _) = query(&f, &ctx, lazy, &[], Some(6)).await?;
         assert_eq!(ids, [-1, -1, -1, -1, 1, 2]);
     }
     let (all, _, _) = query(&f, &ctx, true, &[], None).await?;
@@ -656,7 +609,8 @@ async fn scan_every_manifest_once_and_respect_the_global_limit() -> Result<()> {
 /// `MANIFEST_BENCH_MATCH_EVERY` keeps one file in so many, `MANIFEST_BENCH_LIMIT` reads an
 /// unfiltered `LIMIT n` instead, `MANIFEST_BENCH_GET_MS` adds latency to each read,
 /// `MANIFEST_BENCH_PARTITIONS` sets the session's target partitions and
-/// `MANIFEST_BENCH_MODES` lists the modes in the order they run (`default`, `streaming`).
+/// `MANIFEST_BENCH_MODES` lists the modes in the order they run (`default`, which plans the
+/// files, and `streaming`, which reads them as they are listed).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore = "manifest scan benchmark"]
 async fn benchmark_manifest_scans() -> Result<()> {
@@ -834,37 +788,39 @@ async fn an_unfiltered_limit_reads_the_files_it_keeps_at_once() -> Result<()> {
         peak: AtomicUsize::new(0),
         reads: AtomicUsize::new(0),
     });
-    let options = IcebergMetadataCacheOptions {
-        manifest_prefetch: false,
-        ..Default::default()
-    };
-    let config = SessionConfig::new()
-        .with_target_partitions(4)
-        .with_extension(Arc::new(IcebergMetadataCache::new(&options)));
-    let ctx = SessionContext::new_with_config(config);
-    ctx.register_object_store(&f.table, store.clone());
-    let plan = f
-        .scan
-        .create_physical_plan(&ctx.state(), Some(&vec![0]), &[], Some(10), None)
-        .await?;
-    // Planning reads the files' footers together; the scan reads their rows.
-    store.reset();
-    let batches = datafusion::physical_plan::collect(plan, ctx.task_ctx()).await?;
-    let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
-    assert_eq!(rows, 10);
-    assert!(
-        store.peak() > 1,
-        "the scan read its files one at a time ({} at once)",
-        store.peak()
-    );
+    for streamed in [false, true] {
+        let options = IcebergMetadataCacheOptions {
+            manifest_prefetch: false,
+            ..Default::default()
+        };
+        let config = SessionConfig::new()
+            .with_target_partitions(4)
+            .with_extension(Arc::new(IcebergMetadataCache::new(&options)));
+        let ctx = SessionContext::new_with_config(config);
+        ctx.register_object_store(&f.table, store.clone());
+        let scan = f.scan.clone().with_streamed_files(streamed);
+        let plan = scan
+            .create_physical_plan(&ctx.state(), Some(&vec![0]), &[], Some(10), None)
+            .await?;
+        // Planning reads the files' footers together, or the read as they are listed; the scan
+        // reads their rows.
+        store.reset();
+        let batches = datafusion::physical_plan::collect(plan, ctx.task_ctx()).await?;
+        let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+        assert_eq!(rows, 10);
+        assert!(
+            store.peak() > 1,
+            "the scan read its files one at a time ({} at once, streamed: {streamed})",
+            store.peak()
+        );
 
-    // A limit below the rows of the files keeps fewer, which the scan reads all the same.
-    let plan = f
-        .scan
-        .create_physical_plan(&ctx.state(), Some(&vec![0]), &[], Some(3), None)
-        .await?;
-    let batches = datafusion::physical_plan::collect(plan, ctx.task_ctx()).await?;
-    assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 3);
+        // A limit below the rows of the files keeps fewer, which the scan reads all the same.
+        let plan = scan
+            .create_physical_plan(&ctx.state(), Some(&vec![0]), &[], Some(3), None)
+            .await?;
+        let batches = datafusion::physical_plan::collect(plan, ctx.task_ctx()).await?;
+        assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 3);
+    }
     Ok(())
 }
 
@@ -947,8 +903,8 @@ async fn a_filtered_limit_plans_a_first_wave_of_files() -> Result<()> {
     };
     let ctx = session();
     let filters = [col("id").gt(lit(0))];
-    let plan = f
-        .scan
+    let planned_scan = f.scan.clone().with_streamed_files(false);
+    let plan = planned_scan
         .create_physical_plan(&ctx.state(), Some(&vec![0]), &filters, Some(3), None)
         .await?;
     let planned = store.reads();
@@ -958,10 +914,23 @@ async fn a_filtered_limit_plans_a_first_wave_of_files() -> Result<()> {
 
     // Without a limit, planning reads every footer.
     store.reset();
-    f.scan
+    planned_scan
         .create_physical_plan(&session().state(), Some(&vec![0]), &filters, None, None)
         .await?;
     assert!(store.reads() >= 20, "planning read {} files", store.reads());
+
+    // A read of the files as they are listed plans none, and finds the limit's rows.
+    store.reset();
+    let ctx = session();
+    let plan = f
+        .scan
+        .clone()
+        .with_streamed_files(true)
+        .create_physical_plan(&ctx.state(), Some(&vec![0]), &filters, Some(3), None)
+        .await?;
+    assert_eq!(store.reads(), 0, "planning read {} files", store.reads());
+    let batches = datafusion::physical_plan::collect(plan, ctx.task_ctx()).await?;
+    assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 3);
     Ok(())
 }
 
@@ -1077,6 +1046,169 @@ async fn planning_by_an_equality_keeps_the_rows_a_walk_of_the_files_counts() -> 
             .await;
         assert!(complete, "id = {value}");
         assert_eq!(kept, walked[0], "id = {value}");
+    }
+    Ok(())
+}
+
+/// A read of the files as they are listed returns the rows that a read of the files chosen at
+/// planning returns, whether the snapshot's files are listed from its manifests or, once they are
+/// all decoded, from the listing the snapshot keeps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn listed_reads_return_what_planned_reads_return() -> Result<()> {
+    let f = fixture(6, 4, 2).await?;
+    let cases: Vec<(Vec<Expr>, Option<usize>)> = vec![
+        (vec![], None),
+        (vec![col("id").gt(lit(0))], None),
+        (vec![col("id").eq(lit(3))], None),
+        (vec![col("id").gt(lit(2)), col("id").lt(lit(5))], None),
+        (vec![col("id").lt(lit(0))], None),
+        (vec![], Some(5)),
+        (vec![col("id").gt(lit(0))], Some(3)),
+    ];
+    for (filters, limit) in cases {
+        let planned = {
+            let ctx = f.session(Duration::ZERO);
+            query(&f, &ctx, false, &filters, limit).await?.0
+        };
+        let ctx = f.session(Duration::ZERO);
+        let cache = IcebergMetadataCache::of(ctx.state().config())?;
+        for pass in ["manifests", "kept listing"] {
+            let (listed, _, _) = query(&f, &ctx, true, &filters, limit).await?;
+            match limit {
+                // A limit takes any rows: as many as there are.
+                Some(_) => assert_eq!(listed.len(), planned.len(), "{filters:?} from {pass}"),
+                None => assert_eq!(listed, planned, "{filters:?} from {pass}"),
+            }
+        }
+        // Every manifest was decoded, and the snapshot keeps its listing.
+        let store_ctx = StoreContext::new(f.store.clone(), &f.table)?;
+        let files = f.scan.load_snapshot_files(&cache, &store_ctx).await?;
+        if limit.is_none() {
+            assert!(files.listing(&cache.manifests).await.is_some());
+        }
+    }
+    Ok(())
+}
+
+/// The top-N of a read of the files as they are listed takes the files that may hold its first
+/// rows, as planning does, from the manifests and from the kept listing alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listed_top_n_reads_the_files_that_hold_its_first_rows() -> Result<()> {
+    use super::planning::TopNFiles;
+
+    let f = fixture(5, 3, 1).await?;
+    for descending in [true, false] {
+        let top_n = TopNFiles {
+            field_id: 1,
+            descending,
+            nulls_first: false,
+            fetch: 4,
+        };
+        let rows = async |streamed: bool, ctx: &SessionContext| -> Result<Vec<i32>> {
+            let plan = f
+                .scan
+                .clone()
+                .with_top_n(top_n.clone())
+                .with_streamed_files(streamed)
+                .create_physical_plan(&ctx.state(), Some(&vec![0]), &[], None, None)
+                .await?;
+            let batches = datafusion::physical_plan::collect(plan, ctx.task_ctx()).await?;
+            let mut ids: Vec<i32> = batches
+                .iter()
+                .flat_map(|batch| {
+                    batch
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<Int32Array>()
+                        .map(|ids| ids.values().to_vec())
+                        .unwrap_or_default()
+                })
+                .collect();
+            ids.sort_unstable();
+            if descending {
+                ids.reverse();
+            }
+            ids.truncate(4);
+            Ok(ids)
+        };
+        let planned = rows(false, &f.session(Duration::ZERO)).await?;
+        let ctx = f.session(Duration::ZERO);
+        assert_eq!(rows(true, &ctx).await?, planned, "descending: {descending}");
+        assert_eq!(
+            rows(true, &ctx).await?,
+            planned,
+            "descending: {descending}, kept"
+        );
+    }
+    Ok(())
+}
+
+/// An aggregate that metadata answers for some files is, over a read of the files as they are
+/// listed, the union of its aggregate over their metadata and over the other files' rows: it
+/// returns what the aggregate over every row returns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_aggregate_over_listed_files_takes_what_their_metadata_answers() -> Result<()> {
+    use datafusion::functions_aggregate::expr_fn::{count, max, min};
+    use datafusion::logical_expr::LogicalPlanBuilder;
+    use datafusion::physical_planner::{DefaultPhysicalPlanner, PhysicalPlanner};
+    use lakeserve_common_datafusion::logical_rewriter::LogicalRewriter;
+
+    use crate::logical::{IcebergMetadataAggregateRewriter, IcebergTableSource};
+
+    let f = fixture(4, 3, 2).await?;
+    let filters_of = [
+        vec![],
+        vec![col("id").gt(lit(0))],
+        vec![col("id").gt(lit(2))],
+        vec![col("id").lt(lit(0))],
+    ];
+    for filters in filters_of {
+        let answer = async |streamed: bool| -> Result<(String, bool)> {
+            let options = IcebergMetadataCacheOptions {
+                manifest_prefetch: false,
+                stream_files: streamed,
+                ..Default::default()
+            };
+            let config = SessionConfig::new()
+                .with_target_partitions(4)
+                .with_extension(Arc::new(IcebergMetadataCache::new(&options)));
+            let ctx = SessionContext::new_with_config(config);
+            ctx.register_object_store(&f.table, f.store.clone());
+            let source = Arc::new(IcebergTableSource::new(Arc::new(
+                f.scan.clone().with_streamed_files(streamed),
+            )));
+            let plan = LogicalPlanBuilder::scan_with_filters("t", source, None, filters.clone())?
+                .aggregate(
+                    Vec::<Expr>::new(),
+                    vec![
+                        count(lit(1)),
+                        count(col("id")),
+                        min(col("id")),
+                        max(col("id")),
+                    ],
+                )?
+                .build()?;
+            let state = ctx.state();
+            let rewritten = IcebergMetadataAggregateRewriter
+                .rewrite(plan, &state)
+                .await?;
+            let union = format!("{}", rewritten.data.display_indent()).contains("answered_files");
+            let planner = DefaultPhysicalPlanner::with_extension_planners(vec![Arc::new(
+                crate::IcebergPhysicalPlanner,
+            )]);
+            let physical = planner
+                .create_physical_plan(&rewritten.data, &state)
+                .await?;
+            let batches = datafusion::physical_plan::collect(physical, ctx.task_ctx()).await?;
+            Ok((
+                datafusion::arrow::util::pretty::pretty_format_batches(&batches)?.to_string(),
+                union,
+            ))
+        };
+        let (planned, _) = answer(false).await?;
+        let (listed, union) = answer(true).await?;
+        assert_eq!(listed, planned, "{filters:?}");
+        assert!(union, "{filters:?}: no union with the files' metadata");
     }
     Ok(())
 }

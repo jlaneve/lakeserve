@@ -77,6 +77,7 @@ impl QueryPlanner for ExtensionQueryPlanner {
         // EXPLAIN shows the plan of each rewriter that changes it, and the last as the final
         // logical plan, through the session's `LogicalRewriteTrace`.
         let rewriters: Vec<Box<dyn LogicalRewriter>> = vec![
+            Box::new(lakeserve_iceberg::logical::IcebergFileBindingRewriter),
             Box::new(lakeserve_iceberg::logical::IcebergMetadataAggregateRewriter),
             Box::new(lakeserve_iceberg::logical::IcebergTopNRewriter),
             Box::new(crate::optimizer::distinct_membership::DistinctMembership),

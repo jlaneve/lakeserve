@@ -61,17 +61,30 @@ Read in this order:
 
 1. `IcebergLakeSource::create_source` calls `build_iceberg_scan`: resolve the table URL and
    metadata location, load `Table` through `IcebergMetadataCache`, then `Table::new_scan`.
-2. Before physical planning, `IcebergMetadataAggregateRewriter` and `IcebergTopNRewriter` may
-   answer an aggregate from metadata or hand an `ORDER BY ... LIMIT` to the scan.
-3. `IcebergPhysicalPlanner::plan_table_scan` calls `IcebergScan::create_physical_plan`.
-   `plan_files` in `scan/planning.rs` loads `SnapshotFiles`, prunes data files by partition
-   summaries and bounds, and builds the delete index for the files it keeps. Planned files can be
-   reused by a later query (`PlannedFiles`, `FilesReuse`).
-4. Files without equality deletes become one Parquet `DataSourceExec`. Position deletes and
-   deletion vectors are row selections of that scan. Files with equality deletes go through
-   `IcebergDeleteApplyExec` in a second branch of a `UnionExec`.
-5. With `metadata_as_data_read`, manifests are read at execution instead:
-   `IcebergManifestScanExec`, `IcebergDiscoveryExec`, `IcebergScanByDataFilesExec`.
+2. Before physical planning, `IcebergFileBindingRewriter` decides how each scan takes its
+   snapshot's files (below), `IcebergMetadataAggregateRewriter` answers an aggregate from
+   metadata, and `IcebergTopNRewriter` hands an `ORDER BY ... LIMIT` to the scan.
+3. `IcebergPhysicalPlanner::plan_table_scan` calls `IcebergScan::create_physical_plan`. A scan's
+   files are the rows of its snapshot's files relation, `ListFiles` in `scan/list_files.rs`:
+   the live data files that its filters may match, by partition summaries and bounds, with a limit
+   or a top-N of their bounds. Decoded manifests stay in the manifest cache, and once every data
+   manifest of a snapshot is there, the snapshot keeps its files as columns (`SnapshotListing` in
+   `scan/listing.rs`), which a listing prunes with DataFusion's `PruningPredicate` at once.
+4. The scan binds to the relation in one of two ways:
+   - When the files are not at hand and the scan is the only one of a read-only query, the plan
+     lists them as it reads them: `IcebergListFilesExec` streams the files as their manifests
+     arrive, and `IcebergReadFilesExec` (`scan/read_files.rs`) plans each file from its footer as
+     it arrives and hands it to the Parquet scan's partitions through a queue they share (the
+     fork's `SharedWorkSource::fed`). Data files are read while later manifests are still being
+     fetched. An aggregate whose files metadata answers is the union of its aggregate over those
+     files' metadata (`scan/answered.rs`) and over the rows of the others.
+   - Otherwise `plan_files` in `scan/planning.rs` chooses the files at planning, with the delete
+     index for those it keeps, which joins, placement on workers and the reuse of what queries
+     compute need. Planned files can be reused by a later query (`PlannedFiles`, `FilesReuse`).
+     Files without equality deletes become one Parquet `DataSourceExec`. Position deletes and
+     deletion vectors are row selections of that scan. Files with equality deletes go through
+     `IcebergDeleteApplyExec` in a second branch of a `UnionExec`.
+   `iceberg.stream_files = false` chooses every scan's files at planning.
 
 ### Write
 

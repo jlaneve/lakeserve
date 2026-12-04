@@ -26,6 +26,9 @@ struct AggregateRequest {
     /// The snapshot summary's row count, for an unfiltered scan whose aggregates only count
     /// rows: the request is answered without planning files.
     summary_rows: Option<usize>,
+    /// Whether the scan's files are listed as it reads them, rather than planned: the aggregate
+    /// is the union of what metadata answers of some files and what reading the others gives.
+    listed: bool,
 }
 
 #[async_trait]
@@ -86,6 +89,7 @@ impl LogicalRewriter for IcebergMetadataAggregateRewriter {
                     filters,
                     planned: None,
                     summary_rows,
+                    listed: false,
                 }),
             }
             Ok(TreeNodeRecursion::Continue)
@@ -94,6 +98,15 @@ impl LogicalRewriter for IcebergMetadataAggregateRewriter {
             .iter_mut()
             .filter(|request| request.summary_rows.is_none())
         {
+            // A scan of files not at hand reads them as it lists them: planning reads none.
+            if request
+                .scan
+                .streams_files(session, &request.filters, None)
+                .await?
+            {
+                request.listed = true;
+                continue;
+            }
             request.planned = Some(Arc::new(
                 request
                     .scan
@@ -130,6 +143,23 @@ impl LogicalRewriter for IcebergMetadataAggregateRewriter {
                     None => Transformed::no(LogicalPlan::Aggregate(aggregate)),
                 });
             }
+            if request.listed {
+                // Rows outside every count's filter count for none: the scan's listing leaves
+                // out the files that hold none of them, as it reads.
+                if let Some(filter) = aggregate_filter(&aggregate, &input) {
+                    let mut filters = scan.filters.clone();
+                    filters.push(filter);
+                    aggregate.input =
+                        Arc::new(input.replace_scan(Arc::new(source.clone()), filters)?);
+                    return Ok(Transformed::yes(LogicalPlan::Aggregate(aggregate)));
+                }
+                return Ok(
+                    match answered_union(&aggregate, &input, source, &request.filters)? {
+                        Some(plan) => Transformed::yes(plan),
+                        None => Transformed::no(LogicalPlan::Aggregate(aggregate)),
+                    },
+                );
+            }
             let Some(planned) = &request.planned else {
                 return Ok(Transformed::no(LogicalPlan::Aggregate(aggregate)));
             };
@@ -162,6 +192,207 @@ impl LogicalRewriter for IcebergMetadataAggregateRewriter {
             Ok(Transformed::yes(LogicalPlan::Aggregate(aggregate)))
         })
     }
+}
+
+/// What an aggregate function takes of a scan's rows, which a file's metadata may give.
+enum Answer {
+    /// `COUNT(*)`: the rows.
+    Rows,
+    /// `COUNT(column)`: the column's values.
+    Values(i32),
+    Min(i32),
+    Max(i32),
+}
+
+/// What `expression`, an aggregate over `input`, takes of the rows, if a file's metadata may
+/// give it.
+fn answer(expression: &Expr, input: &AggregateInput<'_>, schema: &SchemaRef) -> Option<Answer> {
+    use datafusion::functions_aggregate::count::Count;
+    use datafusion::functions_aggregate::min_max::{Max, Min};
+    let expression = match expression {
+        Expr::Alias(alias) => alias.expr.as_ref(),
+        expression => expression,
+    };
+    let Expr::AggregateFunction(call) = expression else {
+        return None;
+    };
+    let params = &call.params;
+    if params.filter.is_some()
+        || params.distinct
+        || !params.order_by.is_empty()
+        || params.null_treatment.is_some()
+    {
+        return None;
+    }
+    let function = call.func.inner();
+    let field_id = |arg: &Expr| {
+        let Expr::Column(column) = arg else {
+            return None;
+        };
+        let name = input.source_column(column, schema)?;
+        crate::datasource::type_converter::iceberg_field_id(schema.field_with_name(&name).ok()?)
+            .ok()?
+    };
+    match params.args.as_slice() {
+        args if function.is::<Count>()
+            && !args.is_empty()
+            && args
+                .iter()
+                .all(|arg| matches!(arg, Expr::Literal(value, _) if !value.is_null())) =>
+        {
+            Some(Answer::Rows)
+        }
+        [arg] if function.is::<Count>() => Some(Answer::Values(field_id(arg)?)),
+        [arg] if function.is::<Min>() => Some(Answer::Min(field_id(arg)?)),
+        [arg] if function.is::<Max>() => Some(Answer::Max(field_id(arg)?)),
+        _ => None,
+    }
+}
+
+/// `aggregate` over a scan whose files are listed as it reads them, with `filters`, as the union
+/// of its aggregate over the metadata of the files that metadata answers it for, and over the
+/// rows of the others; `None` if metadata answers none of its aggregates.
+fn answered_union(
+    aggregate: &Aggregate,
+    input: &AggregateInput<'_>,
+    source: &IcebergTableSource,
+    filters: &[Expr],
+) -> Result<Option<LogicalPlan>> {
+    use datafusion::arrow::datatypes::DataType;
+    use datafusion::datasource::provider_as_source;
+    use datafusion::functions_aggregate::expr_fn::{max, min, sum};
+    use datafusion::logical_expr::{LogicalPlanBuilder, cast, lit, when};
+
+    use crate::datasource::predicate::Predicate;
+    use crate::datasource::scan::answered::{AnsweredFiles, max_column, min_column, nulls_column};
+    use crate::datasource::scan::list_files::{Answers, FileColumn};
+
+    if !aggregate.group_expr.is_empty() {
+        return Ok(None);
+    }
+    let scan = source.scan();
+    let schema = scan.schema();
+    let Some(answers) = aggregate
+        .aggr_expr
+        .iter()
+        .map(|expression| answer(expression, input, &schema))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+    let mut bounded = vec![];
+    let mut counted = vec![];
+    for answer in &answers {
+        match answer {
+            Answer::Rows => {}
+            Answer::Values(id) => counted.push(*id),
+            Answer::Min(id) | Answer::Max(id) => bounded.push(*id),
+        }
+    }
+    let columns = schema
+        .fields()
+        .iter()
+        .filter_map(|field| {
+            let field_id = crate::datasource::type_converter::iceberg_field_id(field).ok()??;
+            (bounded.contains(&field_id) || counted.contains(&field_id)).then(|| FileColumn {
+                field_id,
+                data_type: field.data_type().clone(),
+            })
+        })
+        .collect::<Vec<_>>();
+    let answers_of = Arc::new(Answers {
+        filters: filters
+            .iter()
+            .map(|filter| Predicate::new(scan.iceberg_schema(), filter))
+            .collect(),
+        bounded,
+        counted,
+    });
+
+    // The others' rows, read.
+    let unanswered =
+        IcebergTableSource::new(Arc::new(scan.without_answered(Arc::clone(&answers_of))));
+    let read = LogicalPlan::Aggregate(Aggregate::try_new(
+        Arc::new(input.replace_source(Arc::new(unanswered))?),
+        vec![],
+        aggregate.aggr_expr.clone(),
+    )?);
+    let names: Vec<(String, DataType)> = read
+        .schema()
+        .fields()
+        .iter()
+        .map(|field| (field.name().clone(), field.data_type().clone()))
+        .collect();
+    let column = |name: &str| Expr::Column(Column::new_unqualified(name));
+
+    // The answered files' metadata, aggregated alike.
+    let files = AnsweredFiles::new(Arc::clone(scan), filters.to_vec(), answers_of, columns);
+    let rows = cast(
+        column(crate::datasource::scan::list_files::RECORD_COUNT),
+        DataType::Int64,
+    );
+    let metadata = answers
+        .iter()
+        .zip(&names)
+        .map(|(answer, (name, _))| {
+            match answer {
+                Answer::Rows => sum(rows.clone()),
+                Answer::Values(id) => {
+                    sum(rows.clone() - cast(column(&nulls_column(*id)), DataType::Int64))
+                }
+                Answer::Min(id) => min(column(&min_column(*id))),
+                Answer::Max(id) => max(column(&max_column(*id))),
+            }
+            .alias(name)
+        })
+        .collect::<Vec<_>>();
+    let metadata =
+        LogicalPlanBuilder::scan("answered_files", provider_as_source(Arc::new(files)), None)?
+            .aggregate(Vec::<Expr>::new(), metadata)?
+            .project(
+                names
+                    .iter()
+                    .map(|(name, data_type)| cast(column(name), data_type.clone()).alias(name)),
+            )?
+            .build()?;
+
+    // Their union, aggregated again.
+    let merged = answers
+        .iter()
+        .zip(&names)
+        .enumerate()
+        .map(|(index, (answer, (name, _)))| {
+            match answer {
+                Answer::Rows | Answer::Values(_) => sum(column(name)),
+                Answer::Min(_) => min(column(name)),
+                Answer::Max(_) => max(column(name)),
+            }
+            .alias(format!("__answered_{index}"))
+        })
+        .collect::<Vec<_>>();
+    let plan = LogicalPlanBuilder::from(metadata)
+        .union(read)?
+        .aggregate(Vec::<Expr>::new(), merged)?
+        .project(
+            answers
+                .iter()
+                .zip(&names)
+                .enumerate()
+                .map(|(index, (answer, (name, _)))| {
+                    let merged = column(&format!("__answered_{index}"));
+                    Ok(match answer {
+                        // A count of no rows is zero.
+                        Answer::Rows | Answer::Values(_) => {
+                            when(merged.clone().is_null(), lit(0i64)).otherwise(merged)?
+                        }
+                        Answer::Min(_) | Answer::Max(_) => merged,
+                    }
+                    .alias(name))
+                })
+                .collect::<Result<Vec<_>>>()?,
+        )?
+        .build()?;
+    Ok(Some(plan))
 }
 
 /// Rows outside the union of the filters cannot contribute to a global count.

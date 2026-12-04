@@ -10,6 +10,8 @@ package lakeserve.plan;
 // keep the proto definitions in sync with the DataFusion proto crate.
 
 message ExtendedPhysicalPlanNode {
+  // The nodes of the streaming manifest scan that the files relation's listing replaced.
+  reserved 17, 18, 19, 20;
   oneof NodeKind {
     RangeExecNode range = 1;
     ShowStringExecNode show_string = 2;
@@ -29,10 +31,6 @@ message ExtendedPhysicalPlanNode {
     BinarySourceExecNode binary_source = 14;
     IcebergWriterExecNode iceberg_writer = 15;
     IcebergCommitExecNode iceberg_commit = 16;
-    IcebergManifestScanExecNode iceberg_manifest_scan = 17;
-    IcebergManifestScanExecNode partitioned_iceberg_manifest_scan = 18;
-    IcebergDiscoveryExecNode iceberg_discovery = 19;
-    IcebergScanByDataFilesExecNode iceberg_scan_by_data_files = 20;
     IcebergDeleteApplyExecNode iceberg_delete_apply = 21;
     MergeCardinalityCheckExecNode merge_cardinality_check = 22;
     MonotonicIdExecNode monotonic_id = 23;
@@ -883,31 +881,6 @@ message IcebergCommitExecNode {
   int64 snapshot_id = 11;
   // The create or replace transaction the commit completes, if any.
   optional string staged_table_json = 12;
-}
-
-message IcebergManifestScanExecNode {
-  string table_url = 1;
-  // Iceberg Snapshot serialized as JSON.
-  string snapshot_json = 2;
-  string pruning_json = 3;
-}
-
-message IcebergDiscoveryExecNode {
-  bytes input = 1;
-  string table_url = 2;
-  int64 snapshot_id = 3;
-  bool input_partition_scan = 4;
-}
-
-message IcebergScanByDataFilesExecNode {
-  bytes input = 1;
-  string table_url = 2;
-  bytes file_schema = 3;
-  repeated uint64 projection = 4;
-  bool has_projection = 5;
-  optional bytes predicate = 6;
-  optional uint64 limit = 7;
-  repeated PhysicalProjectionExpr input_file_projection = 8;
 }
 
 message IcebergMetadataScanExecNode {

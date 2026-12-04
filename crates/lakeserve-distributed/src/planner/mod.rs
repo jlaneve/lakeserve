@@ -9,7 +9,6 @@ mod exchange_unions;
 pub(crate) mod join_distribution;
 #[cfg(test)]
 mod join_pruning_worker_tests;
-mod manifest;
 mod partition_collected_joins;
 mod placement;
 pub(crate) mod portability;
@@ -56,7 +55,7 @@ use lakeserve_common_datafusion::session::topology::{Classification, PlacementCl
 use lakeserve_common_datafusion::utils::plan::node_id;
 use lakeserve_execution::group_limit::GroupLimitExec;
 use lakeserve_execution::options::{DistributedOptions, JoinBuildReuse, LakeserveOptions};
-use lakeserve_iceberg::physical_plan::{IcebergCommitExec, IcebergScanByDataFilesExec};
+use lakeserve_iceberg::physical_plan::IcebergCommitExec;
 use lakeserve_mesh::WorkerInfo;
 use lakeserve_mesh::proto::FileTable;
 
@@ -98,7 +97,7 @@ const FEW_RANGES_FACTOR: u64 = 4;
 pub(crate) fn reads_scoped_store(plan: &Arc<dyn ExecutionPlan>) -> Result<bool> {
     let mut scoped = false;
     plan.apply(|node| {
-        // Iceberg's own scans, such as those of metadata as data, read the table's store too.
+        // Iceberg's own plans, such as the listing of a snapshot's files, read its store too.
         if lakeserve_iceberg::scoped::exec_reads_scoped_store(node) {
             scoped = true;
             return Ok(TreeNodeRecursion::Stop);
@@ -566,13 +565,11 @@ pub(crate) fn kept_here(
 }
 
 /// Whether `plan` reads table files that a stage could split between workers: a Parquet scan
-/// with files, or a streaming Iceberg scan, which finds its files as it runs.
+/// with files.
 fn reads_table_files(plan: &Arc<dyn ExecutionPlan>) -> Result<bool> {
     plan.exists(|node| {
-        Ok(node.is::<IcebergScanByDataFilesExec>()
-            || parquet_scan(node).is_some_and(|(config, _)| {
-                config.file_groups.iter().any(|group| !group.is_empty())
-            }))
+        Ok(parquet_scan(node)
+            .is_some_and(|(config, _)| config.file_groups.iter().any(|group| !group.is_empty())))
     })
 }
 
@@ -792,9 +789,6 @@ impl<'a> StagePlanner<'a> {
         // A union of exchanges partition by partition runs only in the stage that reads them.
         if plan.is::<PartitionedUnionExec>() {
             return Ok(Transformed::no(plan));
-        }
-        if let Some(gather) = self.manifest_gather(&plan)? {
-            return Ok(Transformed::yes(gather));
         }
         if plan.is::<IcebergCommitExec>() {
             let input = plan.children()[0];

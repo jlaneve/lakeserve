@@ -796,6 +796,7 @@ pub struct SparkConfig {
 #[serde(deny_unknown_fields)]
 pub struct IcebergConfig {
     pub manifest_prefetch: bool,
+    pub stream_files: bool,
     pub manifest_prefetch_on_refresh: bool,
     pub statistics_on_write: bool,
     pub statistics_max_column_groups: usize,

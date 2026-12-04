@@ -288,6 +288,97 @@ pub async fn plan_parquet_files(
     Ok(regroup(files, &sizes, statistics, plans, planned, samples))
 }
 
+/// Plans the files of a Parquet scan one at a time, as they become known, as
+/// [`plan_parquet_files`] plans a list of them: a scan whose files arrive while it runs plans each
+/// as it arrives, with the footer reads of many in flight, so the reads its streams make next find
+/// the footers cached.
+pub struct ArrivingFilePlanner {
+    planner: FilePlanner,
+}
+
+impl ArrivingFilePlanner {
+    /// A planner of files of `store` that keeps their footers in `metadata_cache`, where the
+    /// scan's readers find them; with `field_id_schema`, the scan's file schema, it attaches the
+    /// row groups of each file.
+    pub fn new(
+        store: Arc<dyn ObjectStore>,
+        metadata_cache: Arc<FileMetadataCache>,
+        metadata_size_hint: Option<usize>,
+        field_id_schema: Option<SchemaRef>,
+    ) -> Self {
+        Self {
+            planner: FilePlanner {
+                metadata_store: Arc::new(MetadataReads::new(Arc::clone(&store))),
+                store,
+                metadata_cache,
+                metadata_size_hint,
+                footer_hint: FooterHint::new(metadata_size_hint),
+                bloom_pruning: None,
+                probing: Probing::default(),
+                sampling: None,
+                schema_columns: field_id_schema.as_ref().map_or_else(
+                    || Arc::from(Vec::new()),
+                    |schema| schema.fields().iter().map(|f| f.name().clone()).collect(),
+                ),
+                field_id_schema,
+                index_hints: IndexHints::Absent,
+            },
+        }
+    }
+
+    /// Whether the footer of `file` is in the cache that the scan's readers read it from, which
+    /// leaves nothing for planning to fetch ahead of them.
+    pub fn footer_cached(&self, file: &PartitionedFile) -> bool {
+        self.planner
+            .metadata_cache
+            .get(&file.object_meta.location)
+            .is_some_and(|entry| entry.is_valid_for(&file.object_meta))
+    }
+
+    /// `file` with what planning attaches to it.
+    pub async fn plan(&self, file: PartitionedFile) -> Result<Option<PartitionedFile>> {
+        let plan = self.planner.plan_file(&file).await?;
+        Ok(planned_file(file, plan, None, None))
+    }
+}
+
+/// `file` with what planning learned of it, `None` if planning ruled it out.
+fn planned_file(
+    mut file: PartitionedFile,
+    plan: FilePlan,
+    planned: Option<PlannedReads>,
+    samples: Option<ColumnSamples>,
+) -> Option<PartitionedFile> {
+    // A file left to its scan keeps nothing of planning.
+    if matches!(plan, FilePlan::Unplanned) {
+        return Some(file);
+    }
+    let FilePlan::Kept {
+        metadata,
+        field_ids,
+        suffix,
+        ..
+    } = plan
+    else {
+        return None;
+    };
+    // Its scan reads its footer and page index in one request.
+    if let Some(suffix) = suffix {
+        file.metadata_size_hint = Some(suffix);
+    }
+    if let Some(metadata) = metadata {
+        file.extensions.insert(metadata);
+    }
+    file.extensions.insert(field_ids);
+    if let Some(planned) = planned {
+        file.extensions.insert(planned);
+    }
+    if let Some(samples) = samples {
+        file.extensions.insert(samples);
+    }
+    Some(file)
+}
+
 /// The planned `files` in their groups of `sizes` files, without those ruled out, each file with
 /// what planning attaches to it.
 fn regroup(
@@ -306,36 +397,9 @@ fn regroup(
             let files = files
                 .by_ref()
                 .take(size)
-                .filter_map(|(((mut file, plan), planned), samples)| {
-                    // A file left to its scan keeps nothing of planning.
-                    if matches!(plan, FilePlan::Unplanned) {
-                        return Some(file);
-                    }
-                    // A group whose files were all ruled out stays, as a partition without rows.
-                    let FilePlan::Kept {
-                        metadata,
-                        field_ids,
-                        suffix,
-                        ..
-                    } = plan
-                    else {
-                        return None;
-                    };
-                    // Its scan reads its footer and page index in one request.
-                    if let Some(suffix) = suffix {
-                        file.metadata_size_hint = Some(suffix);
-                    }
-                    if let Some(metadata) = metadata {
-                        file.extensions.insert(metadata);
-                    }
-                    file.extensions.insert(field_ids);
-                    if let Some(planned) = planned {
-                        file.extensions.insert(planned);
-                    }
-                    if let Some(samples) = samples {
-                        file.extensions.insert(samples);
-                    }
-                    Some(file)
+                // A group whose files were all ruled out stays, as a partition without rows.
+                .filter_map(|(((file, plan), planned), samples)| {
+                    planned_file(file, plan, planned, samples)
                 })
                 .collect::<Vec<_>>();
             let mut group = FileGroup::new(files);

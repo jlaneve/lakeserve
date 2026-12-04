@@ -155,8 +155,8 @@ These keys are reserved and not stored as properties: `uuid`, `snapshot-count`,
 `metadata_location` and `previous_metadata_location` (in any case), and keys starting with
 `metadata.` or `__lakeserve.`. `format-version` sets the table's version instead.
 
-`OPTIONS` given to `CREATE TABLE` are stored as `option.<key>` properties. Only
-`metadata_as_data_read` is read back from them.
+`OPTIONS` given to `CREATE TABLE` are stored as `option.<key>` properties. None is read back
+from them.
 
 ### Standard properties without effect
 
@@ -247,7 +247,7 @@ Option names are case-insensitive.
 | `branch` (`tag`, `ref`, `use_ref`, `iceberg.ref`) | unset | Reads the snapshot that this branch or tag names. `main` is the current snapshot. | Stable |
 | `timestampAsOf` (`timestamp_as_of`) | unset | Reads the snapshot current at this time: RFC 3339 (`2024-01-02T03:04:05Z`), or `yyyy-MM-dd HH:mm:ss[.SSS]` with a space or `T`, as UTC. Not epoch milliseconds. | Experimental |
 | `as-of-timestamp` | unset | The same, in epoch milliseconds, as in Iceberg. Not allowed with `snapshot-id`, a branch or tag, or `timestampAsOf`. | Experimental |
-| `metadata_as_data_read` (`metadataAsDataRead`; table property `option.metadata_as_data_read`) | `false` | `true` reads manifests during execution, spread over workers, instead of listing files at planning. Suits cold scans of most of a large table. The default is faster for selective filters, `COUNT(*)`, `MIN` and `MAX`. Sampled scans, tables with an identity partition field and snapshots with delete files always use the default. | Experimental |
+| `metadata_as_data_read` (`metadataAsDataRead`; table property `option.metadata_as_data_read`) | `false` | No effect. Scans list their snapshot's files in the plan, and read them as they are listed when they are not cached (see `iceberg.stream_files`). Accepted so that reads and tables that set it keep working. | Not implemented |
 | storage options (`s3.*`, `gcs.*`, `adls.*`) | unset | Credentials of the read. See [Storage credentials](#storage-credentials). | Experimental |
 
 ### Write options

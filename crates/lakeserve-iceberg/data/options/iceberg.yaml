@@ -73,14 +73,9 @@
 
 - key: metadata_as_data_read
   description: |
-    Enable the metadata-as-data read path: avoid eagerly loading file metadata on the coordinator;
-    use manifest scanning in the physical plan instead. When false (default), use the
-    coordinator path with pre-loaded file list. Streaming reads manifests while their files are
-    scanned, spreading the files of large manifests over partitions and workers, which suits
-    cold scans that read most of a large table's files. It is off by default because the
-    coordinator path costs less for filters that leave few files, answers `COUNT(*)`, `MIN` and
-    `MAX` from metadata, and gives the optimizer the scan's statistics. Tables with delete files
-    or identity partitions always use the coordinator path.
+    Has no effect. Every scan lists its snapshot's files in its plan, and reads them as they are
+    listed unless they are at hand when it is planned; the option, which chose that before, is
+    still accepted so that reads and tables that set it keep working.
   default:
     value: "false"
     parser: crate::options::parsers::parse_bool

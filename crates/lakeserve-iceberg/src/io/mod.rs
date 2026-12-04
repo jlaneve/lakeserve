@@ -193,13 +193,26 @@ pub async fn load_manifest(
 }
 
 /// Fetch asynchronously, then decode and consume the manifest together on a CPU worker.
+/// The manifests that the process reads at once, whatever the scans that read them: a scan keeps
+/// up to [`MAX_SELECTION_CONCURRENCY`] of them in flight, and scans that run together share this
+/// many between them, as an object store answers so many requests of one host at once.
+///
+/// [`MAX_SELECTION_CONCURRENCY`]: crate::datasource::scan::files_relation::MAX_SELECTION_CONCURRENCY
+const MANIFEST_READS_IN_FLIGHT: usize = 1024;
+
+static MANIFEST_READS: std::sync::LazyLock<tokio::sync::Semaphore> =
+    std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(MANIFEST_READS_IN_FLIGHT));
+
 pub(crate) async fn read_scan_manifest<T: Send + 'static>(
     store: &StoreContext,
     path: &str,
     inline_small: bool,
     process: impl FnOnce(&[u8], &[crate::spec::Schema]) -> datafusion_common::Result<T> + Send + 'static,
 ) -> datafusion_common::Result<T> {
-    let bytes = read_metadata_object(store, path).await?;
+    let bytes = {
+        let _permit = MANIFEST_READS.acquire().await.map_err(external_error)?;
+        read_metadata_object(store, path).await?
+    };
     let schemas = Arc::clone(&store.manifest_schemas);
     // A single small decode can finish on its execution task before a CPU handoff pays off.
     // Check the actual byte count, since manifest-list sizes can be absent or inaccurate.

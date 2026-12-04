@@ -353,12 +353,13 @@ pub(crate) static OPERATORS: &[Entry] = &[
     Entry::new(&["ForeignExecutionPlan"]),
     Entry::new(&["GlobalLimitExec"]),
     Entry::new(&["IcebergDeleteApplyExec"]),
-    Entry::new(&["IcebergDiscoveryExec"]),
-    Entry::new(&["IcebergManifestScanExec"]),
+    // A scan reads its files as they are listed only where no mesh places the query: these
+    // stay where they were planned.
+    Entry::new(&["IcebergListFilesExec"]),
     Entry::new(&["IcebergMergeMetadataExec"]),
     Entry::new(&["IcebergMetadataRelationExec"]),
     Entry::new(&["IcebergMetadataScanExec"]),
-    Entry::new(&["IcebergScanByDataFilesExec"]),
+    Entry::new(&["IcebergReadFilesExec"]),
     Entry::new(&["InterleaveExec"]),
     Entry::new(&["LazyMemoryExec"]),
     Entry::new(&["MergeCardinalityCheckExec"]),

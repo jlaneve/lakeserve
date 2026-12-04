@@ -59,6 +59,15 @@ impl IcebergTableSource {
         &self.scan
     }
 
+    /// The source whose scan chooses its files at planning, wherever it could read them as they
+    /// are listed.
+    pub(crate) fn with_planned_files(&self) -> Self {
+        Self {
+            scan: Arc::new(self.scan.as_ref().clone().with_streamed_files(false)),
+            prepared: self.prepared.clone(),
+        }
+    }
+
     /// The source reading only the data files that `sample` keeps.
     pub fn with_file_sample(&self, sample: FileSample) -> Self {
         Self::new(Arc::new(

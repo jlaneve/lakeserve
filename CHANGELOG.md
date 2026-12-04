@@ -13,9 +13,22 @@ listed. [docs/README.md](docs/README.md#versions) says what a version number pro
 
 ### Faster
 
+- A query that reads one Iceberg table whose manifests are not cached reads its data files while
+  later manifests are still being fetched: the scan lists the snapshot's files in its plan and
+  reads each as it is listed, planning its footer as it arrives. On S3, cold scans of tables of
+  thousands of files took 15-35% less time. A count, minimum or maximum over such a scan takes what
+  the files' metadata answers for the files that every row of matches, and reads only the others.
+  `iceberg.stream_files = false` lists every scan's files before the query starts, as queries of
+  several tables, writes and clusters still do.
 - Without a block cache directory (`block_cache.disk.path = ""`), contiguous small Parquet pages
   that one read asks for together are fetched with one request instead of one each, which cuts
   the requests of a cold scan of files with large row groups by up to ten times.
+
+### Behaviour that changed
+
+- The read option and table property `metadata_as_data_read` (`metadataAsDataRead`) has no
+  effect: whether a scan reads its files as they are listed is chosen for each query (see
+  `iceberg.stream_files`). It is still accepted.
 
 ## 0.2.0 (2026-12-03)
 

@@ -1,7 +1,7 @@
 use url::Url;
 
 use super::*;
-use crate::cache::with_metadata_cache;
+use crate::cache::{IcebergMetadataCacheOptions, with_metadata_cache};
 use crate::spec::types::{NestedField, PrimitiveLiteral, PrimitiveType, Type};
 
 /// A scan of a table at `file:///tmp/{table}/`: tests that cache its metadata use their own.
@@ -465,8 +465,6 @@ async fn foreground_scan_reuses_manifests_prefetched_by_catalog_refresh() -> Res
 #[tokio::test(start_paused = true)]
 async fn pruned_manifests_stay_cold_until_requested_unless_prefetch_is_enabled() -> Result<()> {
     use datafusion::prelude::{SessionConfig, SessionContext, col, lit};
-
-    use crate::cache::IcebergMetadataCacheOptions;
 
     for (options, warmed) in [
         (IcebergMetadataCacheOptions::default(), false),
@@ -1085,10 +1083,6 @@ async fn ineligible_metadata_aggregates_do_not_read_manifests() -> Result<()> {
     }
     for (name, scan) in [
         (
-            "lazy read",
-            read_scan.clone().with_metadata_as_data_read(true),
-        ),
-        (
             "file metadata",
             read_scan.clone().with_file_column("_file")?,
         ),
@@ -1130,7 +1124,8 @@ async fn filtered_counts_prune_only_files_outside_every_filter() -> Result<()> {
     use crate::logical::{IcebergMetadataAggregateRewriter, IcebergTableSource};
 
     let (mut scan, file) = statistics_fixture("filtered-count-files")?;
-    let context = SessionContext::new_with_config(with_metadata_cache(SessionConfig::new()));
+    let context =
+        SessionContext::new_with_config(crate::cache::with_planned_files(SessionConfig::new()));
     let mut other = file.clone();
     other.file_path = "other.parquet".to_owned();
     other
@@ -1205,7 +1200,8 @@ async fn grouped_distinct_requires_the_same_value_and_nullness_in_every_file() -
         let bound = Datum::new(PrimitiveType::Int, PrimitiveLiteral::Int(second_id));
         files[1].lower_bounds.insert(1, bound.clone());
         files[1].upper_bounds.insert(1, bound);
-        let context = SessionContext::new_with_config(with_metadata_cache(SessionConfig::new()));
+        let context =
+            SessionContext::new_with_config(crate::cache::with_planned_files(SessionConfig::new()));
         commit_data_files(
             &mut scan,
             &context,
@@ -1262,7 +1258,10 @@ async fn metadata_aggregate_reuses_file_plan_for_partial_and_fallback() -> Resul
     use crate::logical::{IcebergMetadataAggregateRewriter, IcebergTableSource};
 
     let (mut read_scan, mut file) = statistics_fixture("metadata-aggregate-file-plan")?;
-    let cache = Arc::new(IcebergMetadataCache::new(&Default::default()));
+    let cache = Arc::new(IcebergMetadataCache::new(&IcebergMetadataCacheOptions {
+        stream_files: false,
+        ..Default::default()
+    }));
     let context = SessionContext::new_with_config(SessionConfig::new().with_extension(cache));
     let batch = RecordBatch::try_new(
         Arc::clone(&read_scan.arrow_schema),

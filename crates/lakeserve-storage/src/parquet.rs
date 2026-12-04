@@ -125,6 +125,17 @@ impl ParquetFileReaderFactory for PrefetchingReaderFactory {
         self.files_ahead
     }
 
+    fn cached_bytes(
+        &self,
+        partitioned_file: &PartitionedFile,
+        ranges: &[Range<u64>],
+    ) -> Option<Vec<u64>> {
+        Some(
+            self.store
+                .cached_bytes_of_each(&partitioned_file.object_meta.location, ranges),
+        )
+    }
+
     fn create_prefetch(
         &self,
         _partition_index: usize,
@@ -311,8 +322,9 @@ mod tests {
     use datafusion::logical_expr::Operator;
     use datafusion::parquet::arrow::ArrowWriter;
     use datafusion::parquet::file::metadata::{ParquetMetaData, ParquetMetaDataReader};
-    use datafusion::parquet::file::properties::WriterProperties;
-    use datafusion::physical_expr::expressions::{BinaryExpr, col, lit};
+    use datafusion::parquet::file::properties::{BloomFilterPosition, WriterProperties};
+    use datafusion::physical_expr::PhysicalExpr;
+    use datafusion::physical_expr::expressions::{BinaryExpr, DynamicFilterPhysicalExpr, col, lit};
     use datafusion::physical_plan::collect;
     use datafusion::prelude::SessionContext;
     use lakeserve_common_datafusion::scan::page_index_range;
@@ -880,6 +892,180 @@ mod tests {
         assert_eq!(pages.capacity(), 64 << 20);
         scan_with_pages(&schema, &file, &cache, &pages, true).await;
         assert_eq!(pages.memory_used(), held);
+    }
+
+    /// A file of six row groups of 100,000 values of `a`, counting up, each with a Bloom filter
+    /// of 32 KiB, which the file holds together after its row groups, and of `b`, about 2.5 MB a
+    /// row group without a filter: the filters lie apart from the blocks of the chunks of `a`.
+    fn bloom_filtered_file() -> (SchemaRef, Bytes) {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("a", DataType::Int64, false),
+            Field::new("b", DataType::Utf8, false),
+        ]));
+        let properties = WriterProperties::builder()
+            .set_max_row_group_row_count(Some(100_000))
+            .set_dictionary_enabled(false)
+            .set_bloom_filter_enabled(false)
+            .set_column_bloom_filter_enabled("a".into(), true)
+            .set_column_bloom_filter_max_ndv("a".into(), 30_000)
+            .set_bloom_filter_position(BloomFilterPosition::End)
+            .build();
+        let mut buffer = vec![];
+        let mut writer =
+            ArrowWriter::try_new(&mut buffer, Arc::clone(&schema), Some(properties)).unwrap();
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(Int64Array::from_iter_values(0..600_000)),
+                Arc::new(StringArray::from_iter_values(
+                    (0..600_000).map(|i| format!("{i:0>25}")),
+                )),
+            ],
+        )
+        .unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        (schema, Bytes::from(buffer))
+    }
+
+    /// The filter `a = 204321`: a dynamic filter, as a join or a limit pushes into a scan, if
+    /// `dynamic`.
+    fn point_lookup(schema: &SchemaRef, dynamic: bool) -> Arc<dyn PhysicalExpr> {
+        let predicate: Arc<dyn PhysicalExpr> = Arc::new(BinaryExpr::new(
+            col("a", schema).unwrap(),
+            Operator::Eq,
+            lit(204_321_i64),
+        ));
+        if !dynamic {
+            return predicate;
+        }
+        let filter = Arc::new(DynamicFilterPhysicalExpr::new(
+            vec![col("a", schema).unwrap()],
+            lit(true),
+        ));
+        filter.update(predicate).unwrap();
+        filter
+    }
+
+    /// Scans `a` of `t.parquet` through `factory`, filtered by `predicate` if any; returns its
+    /// rows.
+    async fn scan_a(
+        ctx: &SessionContext,
+        schema: &SchemaRef,
+        size: u64,
+        factory: Arc<dyn ParquetFileReaderFactory>,
+        predicate: Option<Arc<dyn PhysicalExpr>>,
+    ) -> usize {
+        let mut source =
+            ParquetSource::new(Arc::clone(schema)).with_parquet_file_reader_factory(factory);
+        if let Some(predicate) = predicate {
+            source = source.with_predicate(predicate).with_pushdown_filters(true);
+        }
+        let config = FileScanConfigBuilder::new(
+            ObjectStoreUrl::parse("s3://bucket").unwrap(),
+            Arc::new(source),
+        )
+        .with_projection_indices(Some(vec![0]))
+        .unwrap()
+        .with_file(PartitionedFile::new("t.parquet", size))
+        .build();
+        let batches = collect(DataSourceExec::from_data_source(config), ctx.task_ctx())
+            .await
+            .unwrap();
+        batches.iter().map(RecordBatch::num_rows).sum()
+    }
+
+    /// A dynamic filter reads the Bloom filter of a row group from the store while the cache does
+    /// not hold the row group's column chunks, and leaves it unread once it does; a static filter
+    /// reads it either way.
+    #[tokio::test]
+    async fn test_a_dynamic_filter_reads_no_bloom_filter_of_column_chunks_the_cache_holds() {
+        let (schema, file) = bloom_filtered_file();
+        let metadata = ParquetMetaDataReader::new()
+            .parse_and_finish(&file)
+            .unwrap();
+        // Statistics keep the third row group only: its filter is the one a scan reads, which
+        // lies apart from the data before the filters and the footer after them.
+        let chunk = metadata.row_group(2).column(0);
+        let offset = chunk.bloom_filter_offset().unwrap() as u64;
+        let filter = offset..offset + chunk.bloom_filter_length().unwrap() as u64;
+        let (start, length) = metadata.row_group(5).column(0).byte_range();
+        assert!(
+            filter.start / BLOCK_SIZE > (start + length) / BLOCK_SIZE,
+            "{filter:?}"
+        );
+        let url = url::Url::parse("s3://bucket").unwrap();
+        let scan_through = |cache: Arc<BlockCache>| {
+            let objects = Arc::new(RecordingStore {
+                inner: InMemory::new(),
+                reads: Default::default(),
+            });
+            let store: Arc<dyn ObjectStore> =
+                cache.serve(Arc::clone(&objects) as Arc<dyn ObjectStore>, &url);
+            let ctx = SessionContext::new();
+            ctx.register_object_store(&url, Arc::clone(&store));
+            let metadata_cache = ctx.runtime_env().cache_manager.get_file_metadata_cache();
+            let served = cache.served(&store).unwrap();
+            let factory = parquet_reader_factory(&cache, store, metadata_cache, None, None, true);
+            (objects, ctx, factory, served)
+        };
+        let reads_filter = |objects: &RecordingStore| {
+            (objects.reads.lock().unwrap().iter())
+                .any(|read| read.start < filter.end && filter.start < read.end)
+        };
+
+        // Before the cache holds the chunks of `a`, the filter is read from the store.
+        let dir = tempfile::tempdir().unwrap();
+        let (objects, ctx, factory, _) = scan_through(block_cache(&dir));
+        objects
+            .put(&Path::from("t.parquet"), PutPayload::from(file.clone()))
+            .await
+            .unwrap();
+        let size = file.len() as u64;
+        let lookup = point_lookup(&schema, true);
+        assert_eq!(scan_a(&ctx, &schema, size, factory, Some(lookup)).await, 1);
+        assert!(reads_filter(&objects));
+
+        // Once a scan read them, the filter is not, though the cache does not hold it: a cache
+        // that fetches no more than reads ask for, so that it holds no part of the filter.
+        let dir = tempfile::tempdir().unwrap();
+        let config = BlockCacheConfig {
+            disk: BlockCacheDiskConfig {
+                path: Some(dir.path().display().to_string()),
+                size: 1 << 30,
+                ..Default::default()
+            },
+            prefetch: crate::BlockCachePrefetchConfig {
+                speculative_chunk_bytes: 0,
+                read_ahead_bytes: 0,
+                files_ahead: 1,
+                complete_blocks: false,
+            },
+            ..Default::default()
+        };
+        let cache = Arc::new(BlockCache::try_new(&config, None, Handle::current()).unwrap());
+        let (objects, ctx, factory, served) = scan_through(cache);
+        objects
+            .put(&Path::from("t.parquet"), PutPayload::from(file.clone()))
+            .await
+            .unwrap();
+        let unfiltered = scan_a(&ctx, &schema, size, Arc::clone(&factory), None).await;
+        assert_eq!(unfiltered, 600_000);
+        let location = Path::from("t.parquet");
+        let (start, length) = chunk.byte_range();
+        let held = served.cached_bytes_of_each(&location, &[start..start + length, filter.clone()]);
+        assert_eq!(held[0], length);
+        assert!(held[1] < filter.end - filter.start, "{held:?}");
+        let reads = objects.reads.lock().unwrap().len();
+        let lookup = point_lookup(&schema, true);
+        let rows = scan_a(&ctx, &schema, size, Arc::clone(&factory), Some(lookup)).await;
+        assert_eq!(rows, 1);
+        assert_eq!(objects.reads.lock().unwrap().len(), reads);
+        assert!(!reads_filter(&objects));
+        // A static filter, as a point lookup's, reads it.
+        let lookup = point_lookup(&schema, false);
+        assert_eq!(scan_a(&ctx, &schema, size, factory, Some(lookup)).await, 1);
+        assert!(reads_filter(&objects));
     }
 
     /// A store that records the ranges of the reads that reach it.

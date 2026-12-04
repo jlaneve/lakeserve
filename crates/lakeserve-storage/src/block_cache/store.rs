@@ -156,18 +156,28 @@ impl BlockCacheObjectStore {
     /// the object: in its blocks, or in the slices of the blocks it holds in part. None of an
     /// object that reads have not learned.
     pub fn cached_bytes(&self, location: &Path, ranges: &[Range<u64>]) -> u64 {
+        self.cached_bytes_of_each(location, ranges).iter().sum()
+    }
+
+    /// The bytes of each of `ranges` of the object at `location` that the cache holds, as
+    /// [`Self::cached_bytes`] counts them.
+    pub fn cached_bytes_of_each(&self, location: &Path, ranges: &[Range<u64>]) -> Vec<u64> {
+        let none = || vec![0; ranges.len()];
         let Some(files) = &self.cache.files else {
-            return 0;
+            return none();
         };
         let Some(object) = self.cache.known(&self.location_key(location)) else {
-            return 0;
+            return none();
         };
         let holds = |unit: Unit, n: u64| {
             let id = unit.key(&object.key, n);
             files.contains(id) || files.is_held(id)
         };
-        let mut held = 0;
-        for range in ranges.iter().filter(|range| !range.is_empty()) {
+        let held_of = |range: &Range<u64>| {
+            if range.is_empty() {
+                return 0;
+            }
+            let mut held = 0;
             for block in Unit::Block.of(range) {
                 if holds(Unit::Block, block) {
                     held += Unit::Block.within(block, range).len() as u64;
@@ -182,8 +192,9 @@ impl BlockCacheObjectStore {
                     }
                 }
             }
-        }
-        held
+            held
+        };
+        ranges.iter().map(held_of).collect()
     }
 
     pub(super) fn location_key(&self, location: &Path) -> String {

@@ -328,6 +328,14 @@ impl ParquetFileReaderFactory for CountingReaderFactory {
         self.inner
             .create_prefetch(partition_index, partitioned_file)
     }
+
+    fn cached_bytes(
+        &self,
+        partitioned_file: &PartitionedFile,
+        ranges: &[Range<u64>],
+    ) -> Option<Vec<u64>> {
+        self.inner.cached_bytes(partitioned_file, ranges)
+    }
 }
 
 /// `factory` planning `files` files with data ahead of the one its scan reads, as it does all else.
@@ -382,6 +390,14 @@ impl ParquetFileReaderFactory for FilesAhead {
     ) -> Option<Box<dyn ParquetFilePrefetch>> {
         self.inner
             .create_prefetch(partition_index, partitioned_file)
+    }
+
+    fn cached_bytes(
+        &self,
+        partitioned_file: &PartitionedFile,
+        ranges: &[Range<u64>],
+    ) -> Option<Vec<u64>> {
+        self.inner.cached_bytes(partitioned_file, ranges)
     }
 }
 

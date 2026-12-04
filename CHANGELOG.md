@@ -13,6 +13,11 @@ listed. [docs/README.md](docs/README.md#versions) says what a version number pro
 
 ### Faster
 
+- A filter that a join or a `LIMIT` pushes into a scan while it runs no longer reads Bloom filters
+  from object storage for the row groups whose column chunks the block cache holds. ClickBench's
+  `GROUP BY UserID, SearchPhrase LIMIT 10` on S3 ran 64 to 81% faster in a first pass, with about
+  a tenth of the requests, and about 70% faster warm. Bloom filters that are read whole are fetched
+  together rather than one row group after another.
 - Without a block cache directory (`block_cache.disk.path = ""`), contiguous small Parquet pages
   that one read asks for together are fetched with one request instead of one each, which cuts
   the requests of a cold scan of files with large row groups by up to ten times.

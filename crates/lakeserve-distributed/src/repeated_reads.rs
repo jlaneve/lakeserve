@@ -394,6 +394,9 @@ impl ParquetFileReaderFactory for Factory {
     ) -> Option<Box<dyn ParquetFilePrefetch>> {
         self.inner.create_prefetch(index, file)
     }
+    fn cached_bytes(&self, file: &PartitionedFile, ranges: &[Range<u64>]) -> Option<Vec<u64>> {
+        self.inner.cached_bytes(file, ranges)
+    }
 }
 struct Reader {
     inner: Box<dyn AsyncFileReader + Send>,

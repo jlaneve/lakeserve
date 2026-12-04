@@ -191,7 +191,7 @@ mod tests {
         assert_eq!(test.threshold, 1024);
         assert_eq!(options.execution.parquet.statistics_truncate_length, None);
         // Options whose default is none are reset to none.
-        options.execution.time_zone = Some("+01:00".to_string());
+        options.execution.time_zone = Some("+01:00".parse().unwrap());
         unset_option(&mut options, "datafusion.execution.time_zone").unwrap();
         assert_eq!(options.execution.time_zone, None);
         assert!(unset_option(&mut options, "datafusion.execution.batch_size").is_err());

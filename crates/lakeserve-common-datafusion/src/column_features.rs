@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use datafusion::arrow::datatypes::Field;
+use datafusion::arrow::datatypes::{Field, Metadata};
 
 use crate::catalog::CatalogTableColumnIdentity;
 
@@ -73,11 +73,11 @@ impl AsRef<str> for ColumnFeatureKey {
 /// without touching raw string keys.
 #[derive(Debug, Clone, Copy)]
 pub struct ColumnFeatures<'a> {
-    metadata: &'a HashMap<String, String>,
+    metadata: &'a Metadata,
 }
 
 impl<'a> ColumnFeatures<'a> {
-    pub fn from_map(metadata: &'a HashMap<String, String>) -> Self {
+    pub fn from_map(metadata: &'a Metadata) -> Self {
         Self { metadata }
     }
 

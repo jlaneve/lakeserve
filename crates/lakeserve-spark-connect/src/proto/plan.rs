@@ -57,7 +57,7 @@ fn table_column_definition_from_field(field: &Arc<spec::Field>) -> spec::TableCo
         .metadata
         .iter()
         .cloned()
-        .collect::<std::collections::HashMap<_, _>>();
+        .collect::<datafusion::arrow::datatypes::Metadata>();
     let identity =
         lakeserve_common_datafusion::column_features::ColumnFeatures::from_map(&metadata)
             .identity()

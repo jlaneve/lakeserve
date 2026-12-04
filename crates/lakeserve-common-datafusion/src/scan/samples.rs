@@ -244,7 +244,10 @@ pub(super) async fn sample_rows(
     if columns.is_empty() {
         return Ok(vec![]);
     }
-    if metadata.offset_index().is_none() {
+    if !metadata
+        .page_index()
+        .is_some_and(|index| index.has_offset_indexes())
+    {
         let mut samples = vec![];
         // The entire scan samples at most four files. Share each file's budget
         // between requested columns, including the header probes.

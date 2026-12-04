@@ -44,15 +44,33 @@ mod tests {
         let metadata = ParquetMetaDataReader::new()
             .with_page_index_policy(PageIndexPolicy::Required)
             .parse_and_finish(&data)?;
-        assert!(metadata.offset_index().is_some());
+        assert!(
+            metadata
+                .page_index()
+                .is_some_and(|index| index.has_offset_indexes())
+        );
         let planned = PlannedReads {
             metadata: Arc::new(metadata),
             reads: vec![],
         };
         let decoded = PlannedReads::decode_metadata(Bytes::from(planned.encode_metadata()?))?;
         assert_eq!(decoded.num_row_groups(), planned.metadata.num_row_groups());
-        assert_eq!(decoded.offset_index(), planned.metadata.offset_index());
-        assert_eq!(decoded.column_index(), planned.metadata.column_index());
+        let indexes = |metadata: &ParquetMetaData| {
+            (0..metadata.num_row_groups())
+                .flat_map(|group| {
+                    let index = metadata.page_index_for_row_group(group);
+                    (0..metadata.row_group(group).num_columns())
+                        .map(|column| {
+                            (
+                                index.offset_index(column).cloned(),
+                                index.column_index(column).cloned(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(indexes(&decoded), indexes(&planned.metadata));
         // Data and filters stay where the file has them.
         let column = decoded.row_group(0).column(0);
         let original = planned.metadata.row_group(0).column(0);

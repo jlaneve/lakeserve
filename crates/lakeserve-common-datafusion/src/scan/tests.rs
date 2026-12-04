@@ -218,8 +218,9 @@ async fn planning_drops_files_whose_bloom_filters_rule_out_the_predicate() -> Re
         .iter()
         .find_map(|file| file.extensions.get::<PlannedReads>())
         .expect("planned reads");
-    assert!(planned.metadata.offset_index().is_some());
-    assert!(planned.metadata.column_index().is_some());
+    let index = planned.metadata.page_index().expect("page index");
+    assert!(index.has_offset_indexes());
+    assert!(index.has_column_indexes());
     assert!(!planned.reads.is_empty());
     Ok(())
 }
@@ -416,7 +417,12 @@ async fn metadata_loads_are_concurrent_and_preserve_groups() -> Result<()> {
             .as_any()
             .downcast_ref::<CachedParquetMetaData>()
             .expect("Parquet metadata");
-        assert!(cached.parquet_metadata().offset_index().is_some());
+        assert!(
+            cached
+                .parquet_metadata()
+                .page_index()
+                .is_some_and(|index| index.has_offset_indexes())
+        );
     }
     Ok(())
 }
@@ -457,7 +463,13 @@ async fn planning_reads_hinted_page_indexes_unless_deferred() -> Result<()> {
             .as_any()
             .downcast_ref::<CachedParquetMetaData>()
             .expect("Parquet metadata");
-        assert_eq!(cached.parquet_metadata().offset_index().is_some(), indexed);
+        assert_eq!(
+            cached
+                .parquet_metadata()
+                .page_index()
+                .is_some_and(|index| index.has_offset_indexes()),
+            indexed
+        );
         // Either way the scan reads the footer and page index in one request.
         assert_eq!(groups[0].files()[0].metadata_size_hint, suffix);
     }

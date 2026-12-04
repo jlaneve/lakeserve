@@ -33,7 +33,6 @@
 //!   Spark's `UnwrapCastInBinaryComparison` compares the TIMESTAMP with the earlier instant only,
 //!   which drops the rows of the later one.
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 
@@ -42,17 +41,18 @@ use arrow::datatypes::{DataType, Field, IntervalUnit, Schema, TimeUnit};
 use arrow::temporal_conversions::SECONDS_IN_DAY;
 use datafusion::optimizer::AnalyzerRule;
 use datafusion_common::config::ConfigOptions;
-use datafusion_common::tree_node::{Transformed, TreeNode, TreeNodeRewriter};
+use datafusion_common::tree_node::{Transformed, TreeNode, TreeNodeRecursion, TreeNodeRewriter};
 use datafusion_common::{
-    Column, DFSchema, DFSchemaRef, DataFusionError, Result, ScalarValue, Spans, TableReference,
-    exec_err, internal_datafusion_err, internal_err, not_impl_err, plan_datafusion_err, plan_err,
+    Column, DFSchema, DFSchemaRef, DataFusionError, Result, ScalarValue, TableReference, exec_err,
+    internal_datafusion_err, internal_err, not_impl_err, plan_datafusion_err, plan_err,
 };
 use datafusion_expr::expr::{
     self, AggregateFunctionParams, Alias, Between, BinaryExpr, Case, Exists, HigherOrderFunction,
     InList, InSubquery, Like, ScalarFunction, SetComparison, Sort, WindowFunction,
+    in_subquery_tuple_values,
 };
 use datafusion_expr::expr_rewriter::{NamePreserver, coerce_plan_expr_for_schema};
-use datafusion_expr::expr_schema::cast_subquery;
+use datafusion_expr::expr_schema::{cast_subquery, cast_subquery_columns};
 use datafusion_expr::logical_plan::Subquery;
 use datafusion_expr::type_coercion::functions::{
     UDFCoercionExt, fields_with_udf, value_fields_with_higher_order_udf_and_lambdas,
@@ -63,9 +63,10 @@ use datafusion_expr::utils::merge_schema;
 // DataFusion's MERGE statement is coerced as in DataFusion, though Lakeserve does not create it.
 #[expect(clippy::disallowed_types)]
 use datafusion_expr::{
-    Cast, DmlStatement, Expr, ExprSchemable, Join, Limit, LogicalPlan, Operator, Projection, Union,
-    ValueOrLambda, WindowFrame, WindowFrameBound, WindowFrameUnits, WriteOp, is_false,
-    is_not_false, is_not_true, is_not_unknown, is_true, is_unknown, lit, not,
+    AsOfJoin, AsOfMatch, Cast, DmlStatement, Expr, ExprSchemable, Join, Limit, LogicalPlan,
+    MaterializedCte, MaterializedCteId, MaterializedCtePlan, MaterializedCteScan, Operator,
+    Projection, Union, ValueOrLambda, WindowFrame, WindowFrameBound, WindowFrameUnits, WriteOp,
+    is_false, is_not_false, is_not_true, is_not_unknown, is_true, is_unknown, lit, not,
 };
 use itertools::{Itertools as _, izip};
 use lakeserve_common_datafusion::type_coercion::binary_type_coercion::{
@@ -146,93 +147,95 @@ fn coerce_plan_and_subqueries(plan: LogicalPlan, config: &ConfigOptions) -> Resu
     let session_time_zone = config
         .execution
         .time_zone
-        .as_deref()
-        .map(arrow_timezone_label);
+        .as_ref()
+        .map(|time_zone| arrow_timezone_label(time_zone.as_str()));
     let session_time_zone = session_time_zone.as_deref();
 
-    // TODO: Uncomment after DataFusion 56, and traverse with `transform_down_up_with_subqueries`
-    //  so that the body of a materialized CTE is coerced before its continuation.
-    // plan.transform_down_up_with_subqueries(
-    //     |plan| match plan {
-    //         Coercion can change the types of the body, for example the type
-    //         of a `NULL` column of a `UNION`. Coerce the body first, and give
-    //         its new schema to the scans before the continuation is coerced.
-    //         LogicalPlan::MaterializedCte(MaterializedCtePlan::Cte(cte)) => {
-    //             let body = coerce_plan_and_subqueries(Arc::unwrap_or_clone(cte.cte), config)?;
-    //             let continuation = with_materialized_cte_scan_schema(
-    //                 Arc::unwrap_or_clone(cte.continuation),
-    //                 cte.id,
-    //                 body.schema(),
-    //             )?;
-    //             let continuation = coerce_plan_and_subqueries(continuation, config)?;
-    //             Ok(Transformed::new(
-    //                 LogicalPlan::MaterializedCte(MaterializedCtePlan::Cte(MaterializedCte {
-    //                     cte: Arc::new(body),
-    //                     continuation: Arc::new(continuation),
-    //                     ..cte
-    //                 })),
-    //                 true,
-    //                 TreeNodeRecursion::Jump,
-    //             ))
-    //         }
-    //         _ => Ok(Transformed::no(plan)),
-    //     },
-    //     |plan| analyze_internal(&EMPTY_SCHEMA, plan, session_time_zone),
-    // )
     // The schemas that coercion changed: a node above one recomputes its own.
     let mut changed: HashSet<*const DFSchema> = HashSet::new();
-    plan.transform_up_with_subqueries(|plan| {
-        let inputs_changed = plan
-            .inputs()
-            .iter()
-            .any(|input| changed.contains(&Arc::as_ptr(input.schema())));
-        let schema = Arc::clone(plan.schema());
-        let plan = analyze_internal(&EMPTY_SCHEMA, plan, session_time_zone, inputs_changed)?;
-        if !Arc::ptr_eq(plan.data.schema(), &schema) {
-            changed.insert(Arc::as_ptr(plan.data.schema()));
-        }
-        Ok(plan)
-    })
+    plan.transform_down_up_with_subqueries(
+        |plan| match plan {
+            // Coercion can change the types of the body, for example the type
+            // of a `NULL` column of a `UNION`. Coerce the body first, and give
+            // its new schema to the scans before the continuation is coerced.
+            LogicalPlan::MaterializedCte(MaterializedCtePlan::Cte(cte)) => {
+                let body = coerce_plan_and_subqueries(Arc::unwrap_or_clone(cte.cte), config)?;
+                let continuation = with_materialized_cte_scan_schema(
+                    Arc::unwrap_or_clone(cte.continuation),
+                    cte.id,
+                    body.schema(),
+                )?;
+                let continuation = coerce_plan_and_subqueries(continuation, config)?;
+                Ok(Transformed::new(
+                    LogicalPlan::MaterializedCte(MaterializedCtePlan::Cte(MaterializedCte {
+                        cte: Arc::new(body),
+                        continuation: Arc::new(continuation),
+                        ..cte
+                    })),
+                    true,
+                    TreeNodeRecursion::Jump,
+                ))
+            }
+            _ => Ok(Transformed::no(plan)),
+        },
+        |plan| {
+            // A materialized CTE was coerced on the way down, which may have changed the schema of
+            // its continuation, and so its own.
+            let rebuilt = matches!(
+                plan,
+                LogicalPlan::MaterializedCte(MaterializedCtePlan::Cte(_))
+            );
+            let inputs_changed = plan
+                .inputs()
+                .iter()
+                .any(|input| changed.contains(&Arc::as_ptr(input.schema())));
+            let schema = Arc::clone(plan.schema());
+            let plan = analyze_internal(&EMPTY_SCHEMA, plan, session_time_zone, inputs_changed)?;
+            if rebuilt || !Arc::ptr_eq(plan.data.schema(), &schema) {
+                changed.insert(Arc::as_ptr(plan.data.schema()));
+            }
+            Ok(plan)
+        },
+    )
     .map(|t| t.data)
 }
 
 // Give the fields of `body_schema` to each scan of the materialized CTE `id`
 // in `continuation`, also in subquery expressions. A scan keeps its
 // qualifiers.
-// TODO: Uncomment after DataFusion 56
-// fn with_materialized_cte_scan_schema(
-//     continuation: LogicalPlan,
-//     id: MaterializedCteId,
-//     body_schema: &DFSchemaRef,
-// ) -> Result<LogicalPlan> {
-//     continuation
-//         .transform_down_with_subqueries(|node| match node {
-//             // A nested occurrence of the same CTE owns the scans below it.
-//             LogicalPlan::MaterializedCte(MaterializedCtePlan::Cte(ref nested))
-//                 if nested.id == id =>
-//             {
-//                 Ok(Transformed::new(node, false, TreeNodeRecursion::Jump))
-//             }
-//             LogicalPlan::MaterializedCte(MaterializedCtePlan::Scan(scan))
-//                 if scan.id == id && scan.schema.inner() != body_schema.inner() =>
-//             {
-//                 let qualifiers = scan.schema.iter().map(|(q, _)| q.cloned()).collect();
-//                 let schema = DFSchema::from_field_specific_qualified_schema(
-//                     qualifiers,
-//                     body_schema.inner(),
-//                 )?
-//                 .with_functional_dependencies(body_schema.functional_dependencies().clone())?;
-//                 Ok(Transformed::yes(LogicalPlan::MaterializedCte(
-//                     MaterializedCtePlan::Scan(MaterializedCteScan {
-//                         schema: Arc::new(schema),
-//                         ..scan
-//                     }),
-//                 )))
-//             }
-//             _ => Ok(Transformed::no(node)),
-//         })
-//         .map(|t| t.data)
-// }
+fn with_materialized_cte_scan_schema(
+    continuation: LogicalPlan,
+    id: MaterializedCteId,
+    body_schema: &DFSchemaRef,
+) -> Result<LogicalPlan> {
+    continuation
+        .transform_down_with_subqueries(|node| match node {
+            // A nested occurrence of the same CTE owns the scans below it.
+            LogicalPlan::MaterializedCte(MaterializedCtePlan::Cte(ref nested))
+                if nested.id == id =>
+            {
+                Ok(Transformed::new(node, false, TreeNodeRecursion::Jump))
+            }
+            LogicalPlan::MaterializedCte(MaterializedCtePlan::Scan(scan))
+                if scan.id == id && scan.schema.inner() != body_schema.inner() =>
+            {
+                let qualifiers = scan.schema.iter().map(|(q, _)| q.cloned()).collect();
+                let schema = DFSchema::from_field_specific_qualified_schema(
+                    qualifiers,
+                    body_schema.inner(),
+                )?
+                .with_functional_dependencies(body_schema.functional_dependencies().clone())?;
+                Ok(Transformed::yes(LogicalPlan::MaterializedCte(
+                    MaterializedCtePlan::Scan(MaterializedCteScan {
+                        schema: Arc::new(schema),
+                        ..scan
+                    }),
+                )))
+            }
+            _ => Ok(Transformed::no(node)),
+        })
+        .map(|t| t.data)
+}
 
 /// use the external schema to handle the correlated subqueries case
 ///
@@ -348,8 +351,7 @@ impl<'a> TypeCoercionRewriter<'a> {
     pub fn coerce_plan(&mut self, plan: LogicalPlan) -> Result<LogicalPlan> {
         match plan {
             LogicalPlan::Join(join) => self.coerce_join(join),
-            // TODO: Uncomment after DataFusion 56
-            // LogicalPlan::AsOfJoin(join) => self.coerce_asof_join(join),
+            LogicalPlan::AsOfJoin(join) => self.coerce_asof_join(join),
             LogicalPlan::Union(union) => Self::coerce_union(union),
             LogicalPlan::Limit(limit) => Self::coerce_limit(limit),
             LogicalPlan::Dml(dml) => self.coerce_dml(dml),
@@ -432,36 +434,35 @@ impl<'a> TypeCoercionRewriter<'a> {
         Ok(LogicalPlan::Join(join))
     }
 
-    // TODO: Uncomment after DataFusion 56
-    // Coerce ASOF equality and ordered match expressions across input schemas.
-    // pub fn coerce_asof_join(&mut self, mut join: AsOfJoin) -> Result<LogicalPlan> {
-    //     join.on = join
-    //         .on
-    //         .into_iter()
-    //         .map(|(left, right)| {
-    //             self.coerce_binary_op(
-    //                 left,
-    //                 join.left.schema(),
-    //                 Operator::Eq,
-    //                 right,
-    //                 join.right.schema(),
-    //             )
-    //         })
-    //         .collect::<Result<_>>()?;
-    //     let (left, right) = self.coerce_binary_op(
-    //         join.match_condition.left,
-    //         join.left.schema(),
-    //         join.match_condition.op,
-    //         join.match_condition.right,
-    //         join.right.schema(),
-    //     )?;
-    //     join.match_condition = Box::new(AsOfMatch {
-    //         left,
-    //         op: join.match_condition.op,
-    //         right,
-    //     });
-    //     Ok(LogicalPlan::AsOfJoin(join))
-    // }
+    /// Coerce ASOF equality and ordered match expressions across input schemas.
+    pub fn coerce_asof_join(&mut self, mut join: AsOfJoin) -> Result<LogicalPlan> {
+        join.on = join
+            .on
+            .into_iter()
+            .map(|(left, right)| {
+                self.coerce_binary_op(
+                    left,
+                    join.left.schema(),
+                    Operator::Eq,
+                    right,
+                    join.right.schema(),
+                )
+            })
+            .collect::<Result<_>>()?;
+        let (left, right) = self.coerce_binary_op(
+            join.match_condition.left,
+            join.left.schema(),
+            join.match_condition.op,
+            join.match_condition.right,
+            join.right.schema(),
+        )?;
+        join.match_condition = Box::new(AsOfMatch {
+            left,
+            op: join.match_condition.op,
+            right,
+        });
+        Ok(LogicalPlan::AsOfJoin(join))
+    }
 
     /// Coerce the union’s inputs to a common schema compatible with all inputs.
     /// This occurs after wildcard expansion and the coercion of the input expressions.
@@ -1357,22 +1358,22 @@ fn coerce_window_frame(
                 .transpose()?;
             if let Some(col_type) = current_types {
                 let target_type = match extract_window_frame_target_type(&col_type) {
-                    // TODO: Check the later keys of a range frame after DataFusion 56.
-                    //  Lakeserve's window functions default to a range frame, which DataFusion 55
-                    //  supports for any later key.
+                    // TODO: Check the later keys of a range frame as DataFusion does, if
+                    //  Lakeserve's window functions support no more of them than DataFusion's.
+                    //  Lakeserve's window functions default to a range frame, and DataFusion 55
+                    //  supported it for any later key.
                     // Some(target_type) => {
-                    //     if window_frame_is_ree_range(&window_frame) {
+                    //     if window_frame.free_range() {
                     //         // The first key established the target type above, but
                     //         // every later key also participates in peer comparison.
                     //         check_free_range_order_by_types(&expressions[1..], schema)?;
                     //     }
                     //     target_type
                     // }
-                    // TODO: Remove after DataFusion 56
                     Some(target_type) => target_type,
                     // A free range frame has no offsets to coerce. Check whether
                     // its ORDER BY types are supported by the free-range fallback.
-                    None if window_frame_is_ree_range(&window_frame) => {
+                    None if window_frame.free_range() => {
                         check_free_range_order_by_types(expressions, schema)?;
                         return Ok(window_frame);
                     }
@@ -1390,7 +1391,7 @@ fn coerce_window_frame(
                 // Tracked at https://github.com/apache/arrow-rs/issues/10891).
                 let supports_offset_arithmetic = !matches!(col_type, DataType::RunEndEncoded(_, _))
                     && (target_type.is_numeric() || is_interval(&target_type));
-                if !supports_offset_arithmetic && !window_frame_is_ree_range(&window_frame) {
+                if !supports_offset_arithmetic && !window_frame.free_range() {
                     return plan_err!(
                         "RANGE with offset PRECEDING/FOLLOWING is not supported for ORDER BY type {target_type}"
                     );
@@ -1405,16 +1406,6 @@ fn coerce_window_frame(
     window_frame.start_bound = coerce_frame_bound(&target_type, window_frame.start_bound)?;
     window_frame.end_bound = coerce_frame_bound(&target_type, window_frame.end_bound)?;
     Ok(window_frame)
-}
-
-// TODO: Remove after DataFusion 56
-/// Returns whether the window frame is "free range"; i.e. its start/end
-/// bounds are UNBOUNDED or CURRENT ROW.
-fn window_frame_is_ree_range(window_frame: &WindowFrame) -> bool {
-    (window_frame.start_bound.is_unbounded()
-        || window_frame.start_bound == WindowFrameBound::CurrentRow)
-        && (window_frame.end_bound.is_unbounded()
-            || window_frame.end_bound == WindowFrameBound::CurrentRow)
 }
 
 // Support the `IsTrue` `IsNotTrue` `IsFalse` `IsNotFalse` type coercion.
@@ -1822,147 +1813,7 @@ fn merge_into_schema(plan: &LogicalPlan) -> Result<Option<DFSchema>> {
     let WriteOp::MergeInto(_) = &dml.op else {
         return Ok(None);
     };
-    merge_dml_schema(dml).map(Some)
-}
-
-// [CREDIT]: https://github.com/apache/datafusion/blob/c18e5d974c49382ba892fa9f89ce71d3aa0ab8ae/datafusion/expr/src/logical_plan/dml.rs#L213-L221
-// TODO: Remove after DataFusion 56
-/// Build the target-plus-source schema used by MERGE expressions.
-#[expect(clippy::disallowed_types)]
-pub fn merge_dml_schema(dml: &DmlStatement) -> Result<DFSchema> {
-    let WriteOp::MergeInto(_) = &dml.op else {
-        return internal_err!("DmlStatement::merge_schema requires a MERGE operation");
-    };
-    // TODO: Use the operation's target qualifier after DataFusion 56.
-    //  DataFusion 55 qualifies the MERGE target with the table name.
-    expression_merge_op_schema_for(&dml.table_name, &dml.target.schema(), dml.input.schema())
-}
-
-// [CREDIT]: https://github.com/apache/datafusion/blob/c18e5d974c49382ba892fa9f89ce71d3aa0ab8ae/datafusion/expr/src/logical_plan/dml.rs#L361-L378
-// TODO: Remove after DataFusion 56
-/// Build a MERGE expression schema before constructing the operation.
-fn expression_merge_op_schema_for(
-    target_qualifier: &TableReference,
-    target_schema: &Schema,
-    source_schema: &DFSchema,
-) -> Result<DFSchema> {
-    if source_schema.iter().any(|(qualifier, _)| {
-        qualifier.is_some_and(|qualifier| qualifier.resolved_eq(target_qualifier))
-    }) {
-        return plan_err!(
-            "MERGE target qualifier '{}' conflicts with a source qualifier",
-            target_qualifier
-        );
-    }
-
-    DFSchema::try_from_qualified_schema(target_qualifier.clone(), target_schema)?
-        .join(source_schema)
-}
-
-// TODO: Remove after DataFusion 56
-// [CREDIT]: https://github.com/apache/datafusion/blob/c18e5d974c49382ba892fa9f89ce71d3aa0ab8ae/datafusion/expr/src/expr_schema.rs#L862-L919
-/// Cast the leading columns of a subquery to the given types, one per column,
-/// like [`cast_subquery`] does for its first column. The result keeps only
-/// the `cast_to_types.len()` leading columns.
-///
-/// Used by a multi-column `(a, b) IN (SELECT x, y ...)`, whose tuple elements
-/// are coerced column by column.
-fn cast_subquery_columns(subquery: Subquery, cast_to_types: &[DataType]) -> Result<Subquery> {
-    let schema = subquery.subquery.schema();
-    if schema
-        .fields()
-        .iter()
-        .zip(cast_to_types)
-        .all(|(field, cast_to_type)| field.data_type() == cast_to_type)
-    {
-        return Ok(subquery);
-    }
-
-    let plan = subquery.subquery.as_ref();
-    let new_plan = match plan {
-        LogicalPlan::Projection(projection) => {
-            let cast_exprs = projection
-                .expr
-                .iter()
-                .zip(cast_to_types)
-                .map(|(expr, cast_to_type)| {
-                    expr.clone()
-                        .cast_to(cast_to_type, projection.input.schema())
-                })
-                .collect::<Result<Vec<_>>>()?;
-            LogicalPlan::Projection(Projection::try_new(
-                cast_exprs,
-                Arc::clone(&projection.input),
-            )?)
-        }
-        _ => {
-            let cast_exprs = cast_to_types
-                .iter()
-                .enumerate()
-                .map(|(i, cast_to_type)| {
-                    Expr::Column(Column::from(plan.schema().qualified_field(i)))
-                        .cast_to(cast_to_type, subquery.subquery.schema())
-                })
-                .collect::<Result<Vec<_>>>()?;
-            LogicalPlan::Projection(Projection::try_new(
-                cast_exprs,
-                Arc::clone(&subquery.subquery),
-            )?)
-        }
-    };
-    Ok(Subquery {
-        subquery: Arc::new(new_plan),
-        outer_ref_columns: subquery.outer_ref_columns,
-        spans: Spans::new(),
-    })
-}
-
-// TODO: Remove after DataFusion 56
-// [CREDIT]: https://github.com/apache/datafusion/blob/c18e5d974c49382ba892fa9f89ce71d3aa0ab8ae/datafusion/expr/src/expr.rs#L1405-L1451
-/// The tuple elements of a multi-column `(a, b, ...) IN (SELECT x, y, ...)`,
-/// given the compared expression `expr` and the `subquery` plan, or `None`
-/// for a single-column `IN`.
-///
-/// The tuple is planned as a `struct` call, which `simplify_expressions` folds
-/// into a struct literal when every element is a literal. It is a
-/// multi-column `IN` only when the subquery returns more than one column;
-/// against a single column the struct is one value compared with a
-/// struct-typed column.
-///
-/// Errors when the number of tuple elements does not match the number of
-/// subquery columns.
-fn in_subquery_tuple_values<'a>(
-    expr: &'a Expr,
-    subquery: &LogicalPlan,
-) -> Result<Option<Cow<'a, [Expr]>>> {
-    let num_columns = subquery.schema().fields().len();
-    if num_columns <= 1 {
-        return Ok(None);
-    }
-    let values = match expr {
-        Expr::ScalarFunction(func) if func.func.name() == "struct" => {
-            Cow::Borrowed(func.args.as_slice())
-        }
-        Expr::Literal(ScalarValue::Struct(array), _)
-            if arrow::array::Array::is_valid(array.as_ref(), 0) =>
-        {
-            Cow::Owned(
-                array
-                    .columns()
-                    .iter()
-                    .map(|column| Ok(Expr::Literal(ScalarValue::try_from_array(column, 0)?, None)))
-                    .collect::<Result<_>>()?,
-            )
-        }
-        _ => return Ok(None),
-    };
-    if values.len() != num_columns {
-        return plan_err!(
-            "The number of columns in the tuple ({}) must match the number of columns in the subquery ({num_columns})",
-            values.len()
-        );
-    }
-    Ok(Some(values))
+    dml.merge_schema().map(Some)
 }
 
 #[cfg(test)]

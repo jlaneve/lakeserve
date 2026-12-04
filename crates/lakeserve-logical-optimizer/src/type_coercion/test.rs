@@ -211,10 +211,10 @@ fn merge_into_resolves_and_coerces_target_and_source_columns() -> Result<()> {
     // target schema to be visible to the analyzer, which only sees
     // `plan.inputs()` (the source plan) by default.
     let on = col("target.id").eq(col("source.id"));
-    // TODO: Use `MergeIntoOp::new` after DataFusion 56.
-    let merge_op = MergeIntoOp {
+    let merge_op = MergeIntoOp::new(
+        target_table_name.clone(),
         on,
-        clauses: vec![
+        vec![
             MergeIntoClause {
                 kind: MergeIntoClauseKind::Matched,
                 predicate: None,
@@ -229,7 +229,7 @@ fn merge_into_resolves_and_coerces_target_and_source_columns() -> Result<()> {
                 },
             },
         ],
-    };
+    );
     let plan = LogicalPlan::Dml(DmlStatement::new(
         target_table_name,
         target_source,
@@ -1687,7 +1687,7 @@ fn timestamp_subtraction_uses_session_timezone() -> Result<()> {
     )?);
 
     let mut options = ConfigOptions::default();
-    options.execution.time_zone = Some("+08:00".into());
+    options.execution.time_zone = Some("+08:00".parse()?);
     let rule = Arc::new(TypeCoercion::new());
     assert_analyzed_plan_with_config_eq_snapshot!(
         options,
@@ -1817,7 +1817,7 @@ fn timestamp_subtraction_uses_session_wall_clock() -> Result<()> {
     )?);
 
     let mut options = ConfigOptions::default();
-    options.execution.time_zone = Some("America/Los_Angeles".into());
+    options.execution.time_zone = Some("America/Los_Angeles".parse()?);
     let rule = Arc::new(TypeCoercion::new());
     assert_analyzed_plan_with_config_eq_snapshot!(
         options,
@@ -1841,7 +1841,7 @@ fn timestamp_comparison_with_constant_uses_wall_clock() -> Result<()> {
     let plan = LogicalPlan::Filter(Filter::try_new(col("a").eq(constant), input)?);
 
     let mut options = ConfigOptions::default();
-    options.execution.time_zone = Some("America/Los_Angeles".into());
+    options.execution.time_zone = Some("America/Los_Angeles".parse()?);
     let rule = Arc::new(TypeCoercion::new());
     assert_analyzed_plan_with_config_eq_snapshot!(
         options,
@@ -1865,7 +1865,7 @@ fn timestamp_comparison_with_constant_out_of_wall_clock_range_keeps_cast() -> Re
     let plan = LogicalPlan::Filter(Filter::try_new(col("a").lt_eq(constant), input)?);
 
     let mut options = ConfigOptions::default();
-    options.execution.time_zone = Some("+05:30".into());
+    options.execution.time_zone = Some("+05:30".parse()?);
     let rule = Arc::new(TypeCoercion::new());
     assert_analyzed_plan_with_config_eq_snapshot!(
         options,
@@ -1907,7 +1907,7 @@ fn nested_timestamp_comparison_converts_in_session_time_zone() -> Result<()> {
     let plan = LogicalPlan::Filter(Filter::try_new(col("ntz").eq(col("ltz")), input)?);
 
     let mut options = ConfigOptions::default();
-    options.execution.time_zone = Some("America/Los_Angeles".into());
+    options.execution.time_zone = Some("America/Los_Angeles".parse()?);
     let rule = Arc::new(TypeCoercion::new());
     assert_analyzed_plan_with_config_eq_snapshot!(
         options,
@@ -1934,7 +1934,7 @@ fn timestamp_date_comparison_uses_session_day_start() -> Result<()> {
     )?);
 
     let mut options = ConfigOptions::default();
-    options.execution.time_zone = Some("America/Los_Angeles".into());
+    options.execution.time_zone = Some("America/Los_Angeles".parse()?);
     let rule = Arc::new(TypeCoercion::new());
     assert_analyzed_plan_with_config_eq_snapshot!(
         options,
@@ -1967,7 +1967,7 @@ fn timestamp_set_comparison_uses_session_timezone() -> Result<()> {
     let plan = LogicalPlan::Filter(Filter::try_new(set_comparison, outer)?);
 
     let mut options = ConfigOptions::default();
-    options.execution.time_zone = Some("+08:00".into());
+    options.execution.time_zone = Some("+08:00".parse()?);
     let rule = Arc::new(TypeCoercion::new());
     assert_analyzed_plan_with_config_eq_snapshot!(
         options,
@@ -2002,7 +2002,7 @@ fn date_and_timestamp() -> Result<(Arc<LogicalPlan>, ConfigOptions)> {
         schema: Arc::new(schema),
     }));
     let mut options = ConfigOptions::default();
-    options.execution.time_zone = Some("America/Los_Angeles".into());
+    options.execution.time_zone = Some("America/Los_Angeles".parse()?);
     Ok((input, options))
 }
 

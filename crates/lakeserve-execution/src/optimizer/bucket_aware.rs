@@ -422,7 +422,7 @@ mod tests {
         async fn scan(
             &self,
             _state: &dyn Session,
-            projection: Option<&Vec<usize>>,
+            projection: Option<&[usize]>,
             _filters: &[Expr],
             _limit: Option<usize>,
         ) -> Result<Arc<dyn ExecutionPlan>> {
@@ -435,7 +435,7 @@ mod tests {
                 Arc::new(ParquetSource::new(Arc::clone(&self.schema))),
             )
             .with_file_groups(groups.into_iter().map(FileGroup::new).collect())
-            .with_projection_indices(projection.cloned())?
+            .with_projection_indices(projection.map(<[usize]>::to_vec))?
             .build();
             Ok(DataSourceExec::from_data_source(config))
         }

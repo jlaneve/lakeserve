@@ -136,7 +136,7 @@ fn env(name: &str, default: u64) -> u64 {
 }
 
 fn with_field_id(field: Field, id: i32) -> Field {
-    field.with_metadata([(PARQUET_FIELD_ID_META_KEY.to_string(), id.to_string())].into())
+    field.with_metadata([(PARQUET_FIELD_ID_META_KEY.to_string(), id.to_string())])
 }
 
 fn parquet(batch: &RecordBatch) -> Vec<u8> {

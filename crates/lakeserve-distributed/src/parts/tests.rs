@@ -898,7 +898,7 @@ async fn files_prune_as_planned_where_the_predicate_reads_the_same_columns() {
     let with_id = Schema::new(vec![
         field("a", DataType::Int32),
         field("b", DataType::Int32)
-            .with_metadata([(PARQUET_FIELD_ID_META_KEY.to_string(), "7".to_string())].into()),
+            .with_metadata([(PARQUET_FIELD_ID_META_KEY.to_string(), "7".to_string())]),
     ]);
     assert!(!prunes(with_id, Some(gt("b", 1))).await);
     // A dynamic filter prunes only in the opener.

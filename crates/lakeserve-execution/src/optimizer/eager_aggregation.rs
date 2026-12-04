@@ -639,7 +639,7 @@ fn table_scan(plan: &LogicalPlan) -> Option<Scan> {
 mod tests {
     use datafusion::arrow::datatypes::{Field, Schema};
     use datafusion::functions_aggregate::expr_fn::{count, sum};
-    use datafusion::logical_expr::{LogicalPlanBuilder, col};
+    use datafusion::logical_expr::col;
 
     use super::*;
 
@@ -649,17 +649,13 @@ mod tests {
             Field::new("a", DataType::Int64, false),
             Field::new("b", DataType::Int64, false),
         ]);
-        let plan = LogicalPlanBuilder::scan_with_filters(
-            "t",
-            datafusion::logical_expr::logical_plan::builder::table_source(&schema),
-            None,
-            vec![],
-        )
-        .unwrap()
-        .aggregate(vec![col("k")], aggregates)
-        .unwrap()
-        .build()
-        .unwrap();
+        let plan =
+            datafusion::logical_expr::logical_plan::builder::table_scan(Some("t"), &schema, None)
+                .unwrap()
+                .aggregate(vec![col("k")], aggregates)
+                .unwrap()
+                .build()
+                .unwrap();
         match plan {
             LogicalPlan::Aggregate(aggregate) => aggregate,
             _ => unreachable!(),

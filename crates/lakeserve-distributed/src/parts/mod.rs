@@ -1073,7 +1073,10 @@ fn part_slices(
 /// group without one.
 fn page_starts(footer: &ParquetMetaData, columns: Option<&[String]>) -> Vec<Option<Vec<u128>>> {
     let groups = footer.num_row_groups();
-    let Some(offsets) = footer.offset_index() else {
+    let Some(page_index) = footer
+        .page_index()
+        .filter(|page_index| page_index.has_offset_indexes())
+    else {
         return vec![None; groups];
     };
     let schema = footer.file_metadata().schema_descr();
@@ -1087,7 +1090,7 @@ fn page_starts(footer: &ParquetMetaData, columns: Option<&[String]>) -> Vec<Opti
             let widest = (0..group.num_columns())
                 .filter(|&leaf| read(leaf))
                 .max_by_key(|&leaf| group.column(leaf).compressed_size())?;
-            let locations = offsets.get(index)?.get(widest)?.page_locations();
+            let locations = page_index.offset_index(index, widest)?.page_locations();
             Some(
                 locations
                     .iter()

@@ -471,21 +471,14 @@ fn merge_schema_allows_safe_int_to_long_writes() {
 
 #[test]
 fn build_field_from_arrow_reassigns_nested_ids() {
-    let inner_field = Field::new("child", DataType::Int32, false).with_metadata(
-        [(PARQUET_FIELD_ID_META_KEY.to_string(), "777".to_string())]
-            .into_iter()
-            .collect(),
-    );
+    let inner_field = Field::new("child", DataType::Int32, false)
+        .with_metadata([(PARQUET_FIELD_ID_META_KEY.to_string(), "777".to_string())]);
     let arrow_struct = Field::new(
         "parent",
         DataType::Struct(Fields::from(vec![inner_field])),
         false,
     )
-    .with_metadata(
-        [(PARQUET_FIELD_ID_META_KEY.to_string(), "555".to_string())]
-            .into_iter()
-            .collect(),
-    );
+    .with_metadata([(PARQUET_FIELD_ID_META_KEY.to_string(), "555".to_string())]);
 
     let mut next_id = 10;
     let field = SchemaEvolver::build_field_from_arrow(&arrow_struct, &mut next_id).expect("build");

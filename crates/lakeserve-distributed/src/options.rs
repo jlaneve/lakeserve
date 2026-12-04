@@ -134,7 +134,10 @@ mod tests {
 
         let worker = session_options(&changed.values, &changed.unset).unwrap();
         assert_eq!(worker.optimizer.hash_join_inlist_pushdown_max_size, 0);
-        assert_eq!(worker.execution.time_zone.as_deref(), Some("Asia/Tokyo"));
+        assert_eq!(
+            worker.execution.time_zone.as_ref().map(|tz| tz.as_str()),
+            Some("Asia/Tokyo")
+        );
         let lakeserve = worker.extensions.get::<LakeserveOptions>().unwrap();
         assert_eq!(lakeserve.distributed.runtime_filter_max_size, 1024);
     }

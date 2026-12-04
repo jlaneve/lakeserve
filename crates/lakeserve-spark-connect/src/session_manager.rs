@@ -12,6 +12,7 @@ use lakeserve_common_datafusion::catalog::display::DefaultCatalogDisplay;
 use lakeserve_common_datafusion::session::config::SessionConfigService;
 use lakeserve_common_datafusion::session::plan::PlanService;
 use lakeserve_common_datafusion::session::user_defined_type::ClientUserDefinedTypes;
+use lakeserve_common_datafusion::utils::datetime::config_time_zone;
 use lakeserve_plan::catalog::SparkCatalogObjectDisplay;
 use lakeserve_plan::formatter::SparkPlanFormatter;
 use lakeserve_session::runtime::ServerResources;
@@ -64,11 +65,12 @@ impl ServerSessionMutator for SparkSessionMutator {
         // seed a session that never calls `conf.set` leaves `execution.time_zone = None`, so
         // Parquet schema inference treats a non-UTC server as UTC. `handle_config_set` and
         // `handle_config_unset` keep the two in sync thereafter.
-        let session_timezone = spark
-            .plan_config()
-            .map_err(|e| internal_datafusion_err!("{e}"))?
-            .session_timezone
-            .to_string();
+        let session_timezone = config_time_zone(
+            &spark
+                .plan_config()
+                .map_err(|e| internal_datafusion_err!("{e}"))?
+                .session_timezone,
+        )?;
         let mut config = config;
         config.options_mut().execution.time_zone = Some(session_timezone);
         Ok(config

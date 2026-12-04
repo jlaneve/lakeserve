@@ -539,7 +539,7 @@ mod tests {
 
         let field = |name: &str, id: i32| {
             Field::new(name, DataType::Int32, false)
-                .with_metadata([(PARQUET_FIELD_ID_META_KEY.to_owned(), id.to_string())].into())
+                .with_metadata([(PARQUET_FIELD_ID_META_KEY.to_owned(), id.to_string())])
         };
         let physical = Arc::new(Schema::new(vec![field("old", 7), field("unshared", 9)]));
         let values = Arc::new(Int32Array::from_iter_values(0..1000));

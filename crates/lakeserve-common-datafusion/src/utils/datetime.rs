@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use chrono::{DateTime, Datelike, Days, FixedOffset, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use datafusion::arrow::array::timezone::Tz;
+use datafusion_common::config::ConfigTimeZone;
 use datafusion_common::{Result, exec_datafusion_err, exec_err};
 use lakeserve_common::utils::datetime::timezone_alias_to_timezone;
 
@@ -182,6 +183,12 @@ fn parse_zone_offset(value: &str) -> Option<FixedOffset> {
     }
     let seconds = i32::try_from(hours * 3600 + minutes * 60 + seconds).ok()?;
     FixedOffset::east_opt(sign * seconds)
+}
+
+/// The DataFusion session time zone (`datafusion.execution.time_zone`) of a Spark session time
+/// zone: its Arrow label (see [`arrow_timezone_label`]), which DataFusion requires to parse.
+pub fn config_time_zone(spark_time_zone: &str) -> Result<ConfigTimeZone> {
+    arrow_timezone_label(spark_time_zone).parse()
 }
 
 /// The Arrow time zone label of a Spark session time zone. Arrow does not parse ids such as

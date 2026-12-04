@@ -2,8 +2,14 @@ use std::str::FromStr;
 
 use datafusion::catalog::Session;
 use datafusion::parquet::basic::{BrotliLevel, GzipLevel, ZstdLevel};
-use datafusion_common::config::{ParquetCdcOptions, ParquetOptions, TableParquetOptions};
-use datafusion_common::parquet_config::DFParquetWriterVersion;
+use datafusion_common::DataFusionError;
+use datafusion_common::config::{
+    ConfigTimeZone, ParquetCdcOptions, ParquetOptions, TableParquetOptions,
+};
+use datafusion_common::parquet_config::{
+    DFParquetCompression, DFParquetEncoding, DFParquetStatistics, DFParquetWriterVersion,
+    DFTimeUnit,
+};
 use lakeserve_source::datasource::OptionLayer;
 
 use crate::error::{DataSourceError, DataSourceResult};
@@ -12,6 +18,15 @@ use crate::options::r#gen::{
 };
 use crate::options::{BuildPartialOptions, PartialOptions, ResolveOptions};
 use crate::utils::split_parquet_compression_string;
+
+/// Parses the value of the write option `key` into DataFusion's type of it.
+fn parse_option<T: FromStr<Err = DataFusionError>>(key: &str, value: &str) -> DataSourceResult<T> {
+    T::from_str(value).map_err(|e| DataSourceError::InvalidOption {
+        key: key.to_string(),
+        value: value.to_string(),
+        cause: Some(e.to_string()),
+    })
+}
 
 fn check_parquet_level_is_none(codec: &str, level: &Option<u32>) -> DataSourceResult<()> {
     if level.is_some() {
@@ -36,7 +51,7 @@ impl BuildPartialOptions<ParquetReadPartialOptions> for TableParquetOptions {
             reorder_filters: Some(self.global.reorder_filters),
             schema_force_view_types: Some(self.global.schema_force_view_types),
             binary_as_string: Some(self.global.binary_as_string),
-            coerce_int96: self.global.coerce_int96.map(Some),
+            coerce_int96: self.global.coerce_int96.map(|unit| Some(unit.to_string())),
             bloom_filter_on_read: Some(self.global.bloom_filter_on_read),
             max_predicate_cache_size: Some(self.global.max_predicate_cache_size),
             path_glob_filter: None,
@@ -45,7 +60,7 @@ impl BuildPartialOptions<ParquetReadPartialOptions> for TableParquetOptions {
 }
 
 impl ParquetReadOptions {
-    pub fn into_table_options(self) -> TableParquetOptions {
+    pub fn into_table_options(self) -> datafusion_common::Result<TableParquetOptions> {
         let ParquetReadOptions {
             enable_page_index,
             pruning,
@@ -60,6 +75,10 @@ impl ParquetReadOptions {
             max_predicate_cache_size,
             path_glob_filter: _,
         } = self;
+        let coerce_int96 = coerce_int96
+            .as_deref()
+            .map(parse_coerce_int96_string)
+            .transpose()?;
         let global = ParquetOptions {
             enable_page_index,
             pruning,
@@ -70,17 +89,29 @@ impl ParquetReadOptions {
             schema_force_view_types,
             binary_as_string,
             // Spark reads INT96 as `TimestampType`, which stores UTC instants.
-            coerce_int96_tz: coerce_int96.as_ref().map(|_| "UTC".to_string()),
+            coerce_int96_tz: coerce_int96
+                .as_ref()
+                .map(|_| ConfigTimeZone::from_str("UTC"))
+                .transpose()?,
             coerce_int96,
             bloom_filter_on_read,
             max_predicate_cache_size,
             ..ParquetOptions::default()
         };
-        TableParquetOptions {
+        Ok(TableParquetOptions {
             global,
             ..TableParquetOptions::default()
-        }
+        })
     }
+}
+
+/// Parses the `coerce_int96` setting.
+fn parse_coerce_int96_string(setting: &str) -> datafusion_common::Result<DFTimeUnit> {
+    DFTimeUnit::from_str(setting).map_err(|_| {
+        DataFusionError::Configuration(format!(
+            "Unknown or unsupported parquet `coerce_int96` setting: {setting}. Valid values are: ns, us, ms, and s."
+        ))
+    })
 }
 
 impl BuildPartialOptions<ParquetWritePartialOptions> for TableParquetOptions {
@@ -90,15 +121,23 @@ impl BuildPartialOptions<ParquetWritePartialOptions> for TableParquetOptions {
             write_batch_size: Some(self.global.write_batch_size),
             writer_version: Some(self.global.writer_version.to_string()),
             skip_arrow_metadata: Some(self.global.skip_arrow_metadata),
-            compression: Some(self.global.compression.clone()),
+            compression: Some(
+                self.global
+                    .compression
+                    .map(|compression| compression.to_string()),
+            ),
             dictionary_enabled: Some(self.global.dictionary_enabled),
             dictionary_page_size_limit: Some(self.global.dictionary_page_size_limit),
-            statistics_enabled: Some(self.global.statistics_enabled.clone()),
+            statistics_enabled: Some(
+                self.global
+                    .statistics_enabled
+                    .map(|statistics| statistics.to_string()),
+            ),
             max_row_group_size: Some(self.global.max_row_group_size),
             column_index_truncate_length: Some(self.global.column_index_truncate_length),
             statistics_truncate_length: Some(self.global.statistics_truncate_length),
             data_page_row_count_limit: Some(self.global.data_page_row_count_limit),
-            encoding: Some(self.global.encoding.clone()),
+            encoding: Some(self.global.encoding.map(|encoding| encoding.to_string())),
             bloom_filter_on_write: Some(self.global.bloom_filter_on_write),
             bloom_filter_fpp: Some(self.global.bloom_filter_fpp),
             bloom_filter_ndv: Some(self.global.bloom_filter_ndv),
@@ -229,10 +268,19 @@ impl ParquetWriteOptions {
                     ),
                 }),
             }?;
-            Some(resolved)
+            Some(parse_option::<DFParquetCompression>(
+                "compression",
+                &resolved,
+            )?)
         } else {
             None
         };
+        let statistics_enabled = statistics_enabled
+            .map(|value| parse_option::<DFParquetStatistics>("statistics_enabled", &value))
+            .transpose()?;
+        let encoding = encoding
+            .map(|value| parse_option::<DFParquetEncoding>("encoding", &value))
+            .transpose()?;
         // The Parquet writer enables the bloom filter implicitly when the FPP or NDV is set. These
         // values should take effect only when the bloom filter is explicitly enabled on write, so
         // FPP and NDV are set to `None` otherwise.
@@ -311,7 +359,10 @@ mod tests {
     use std::str::FromStr;
 
     use datafusion::prelude::SessionContext;
-    use datafusion_common::parquet_config::DFParquetWriterVersion;
+    use datafusion_common::parquet_config::{
+        DFParquetCompression, DFParquetEncoding, DFParquetStatistics, DFParquetWriterVersion,
+        DFTimeUnit,
+    };
 
     use crate::options::r#gen::{ParquetReadOptions, ParquetWriteOptions};
     use crate::options::{ResolveOptions, option_list};
@@ -336,7 +387,7 @@ mod tests {
         ]);
         let options = ParquetReadOptions::resolve(&state, vec![kv])
             .map_err(datafusion_common::DataFusionError::from)?
-            .into_table_options();
+            .into_table_options()?;
         assert!(options.global.enable_page_index);
         assert!(options.global.pruning);
         assert!(!options.global.skip_metadata);
@@ -345,7 +396,7 @@ mod tests {
         assert!(!options.global.reorder_filters);
         assert!(options.global.schema_force_view_types);
         assert!(options.global.binary_as_string);
-        assert_eq!(options.global.coerce_int96, Some("ms".to_string()));
+        assert_eq!(options.global.coerce_int96, Some(DFTimeUnit::Millisecond));
         assert!(options.global.bloom_filter_on_read);
         // max_predicate_cache_size uses parse_optional_usize: "0" = Some(0)
         assert_eq!(options.global.max_predicate_cache_size, Some(0));
@@ -355,14 +406,14 @@ mod tests {
         let kv = option_list(&[("metadata_size_hint", "0")]);
         let options = ParquetReadOptions::resolve(&state, vec![kv])
             .map_err(datafusion_common::DataFusionError::from)?
-            .into_table_options();
+            .into_table_options()?;
         assert_eq!(options.global.metadata_size_hint, None);
 
         // metadata_size_hint = "": parse_optional_non_zero_usize("") returns None
         let kv = option_list(&[("metadata_size_hint", "")]);
         let options = ParquetReadOptions::resolve(&state, vec![kv])
             .map_err(datafusion_common::DataFusionError::from)?
-            .into_table_options();
+            .into_table_options()?;
         assert_eq!(options.global.metadata_size_hint, None);
 
         Ok(())
@@ -385,14 +436,14 @@ mod tests {
         let kv = option_list(&[]);
         let options = ParquetReadOptions::resolve(&state, vec![kv])
             .map_err(datafusion_common::DataFusionError::from)?
-            .into_table_options();
+            .into_table_options()?;
         assert_eq!(options.global.metadata_size_hint, Some(123));
 
         // When metadata_size_hint = "0" is provided, the value is explicitly cleared
         let kv = option_list(&[("metadata_size_hint", "0")]);
         let options = ParquetReadOptions::resolve(&state, vec![kv])
             .map_err(datafusion_common::DataFusionError::from)?
-            .into_table_options();
+            .into_table_options()?;
         assert_eq!(options.global.metadata_size_hint, None);
 
         Ok(())
@@ -473,17 +524,23 @@ mod tests {
             DFParquetWriterVersion::from_str("2.0")?
         );
         assert!(options.global.skip_arrow_metadata);
-        assert_eq!(options.global.compression, Some("snappy".to_string()));
+        assert_eq!(
+            options.global.compression,
+            Some(DFParquetCompression::Snappy)
+        );
         assert_eq!(options.global.dictionary_enabled, Some(true));
         assert_eq!(options.global.dictionary_page_size_limit, 2048);
-        assert_eq!(options.global.statistics_enabled, Some("chunk".to_string()));
+        assert_eq!(
+            options.global.statistics_enabled,
+            Some(DFParquetStatistics::Chunk)
+        );
         assert_eq!(options.global.max_row_group_size, 5000);
         assert_eq!(options.global.column_index_truncate_length, Some(100));
         assert_eq!(options.global.statistics_truncate_length, Some(200));
         assert_eq!(options.global.data_page_row_count_limit, 10000);
         assert_eq!(
             options.global.encoding,
-            Some("delta_binary_packed".to_string())
+            Some(DFParquetEncoding::DeltaBinaryPacked)
         );
         assert!(options.global.bloom_filter_on_write);
         assert_eq!(options.global.bloom_filter_fpp, Some(0.01));
@@ -546,7 +603,7 @@ mod tests {
             .options_mut()
             .execution
             .parquet
-            .encoding = Some("bit_packed".to_string());
+            .encoding = Some(DFParquetEncoding::BitPacked);
         state
             .write()
             .config_mut()
@@ -589,7 +646,7 @@ mod tests {
         assert_eq!(options.global.max_row_group_size, 1234);
         assert_eq!(options.global.column_index_truncate_length, Some(32));
         assert_eq!(options.global.statistics_truncate_length, Some(99));
-        assert_eq!(options.global.encoding, Some("bit_packed".to_string()));
+        assert_eq!(options.global.encoding, Some(DFParquetEncoding::BitPacked));
         assert!(options.global.content_defined_chunking.enabled);
         assert_eq!(options.global.content_defined_chunking.min_chunk_size, 4096);
         assert_eq!(options.global.content_defined_chunking.max_chunk_size, 8192);

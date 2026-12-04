@@ -160,6 +160,7 @@ pub(super) fn publish(
             parent,
             HASH_JOIN_SEED,
             Arc::clone(&lookup),
+            None,
         )));
         bloom = Some(lookup);
     }

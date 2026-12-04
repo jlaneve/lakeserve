@@ -712,7 +712,10 @@ impl ColumnPages {
         field: &Field,
         row_groups: &HashSet<usize>,
     ) -> Option<HashMap<usize, Option<Vec<Page>>>> {
-        let (column_index, offset_index) = (footer.column_index()?, footer.offset_index()?);
+        let page_index = footer.page_index().filter(|page_index| {
+            page_index.has_column_indexes() && page_index.has_offset_indexes()
+        })?;
+        let page_index = page_index.as_ref();
         let parquet_schema = footer.file_metadata().schema_descr();
         let file_field = file_schema.field_with_name(field.name()).ok()?;
         let field_id = |field: &Field| field.metadata().get(PARQUET_FIELD_ID_META_KEY).cloned();
@@ -729,16 +732,12 @@ impl ColumnPages {
         let leaf = converter.parquet_column_index()?;
         let pages = |row_group: usize| -> Option<Vec<Page>> {
             let row_count = usize::try_from(footer.row_group(row_group).num_rows()).ok()?;
-            let locations = offset_index.get(row_group)?.get(leaf)?.page_locations();
+            let locations = page_index.offset_index(row_group, leaf)?.page_locations();
             let row_groups = [&row_group];
-            let mins = converter
-                .data_page_mins(column_index, offset_index, row_groups)
-                .ok()?;
-            let maxes = converter
-                .data_page_maxes(column_index, offset_index, row_groups)
-                .ok()?;
+            let mins = converter.data_page_mins(page_index, row_groups).ok()?;
+            let maxes = converter.data_page_maxes(page_index, row_groups).ok()?;
             let null_counts = converter
-                .data_page_null_counts(column_index, offset_index, row_groups)
+                .data_page_null_counts(page_index, row_groups)
                 .ok()?;
             let mut pages = Vec::with_capacity(locations.len());
             for (page, location) in locations.iter().enumerate() {

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Offset, TimeZone, Utc};
 use datafusion::arrow::array::timezone::Tz;
 use datafusion::arrow::datatypes::{DataType, FieldRef, TimeUnit};
-use datafusion::common::config::ConfigOptions;
+use datafusion::common::config::{ConfigOptions, ConfigTimeZone};
 use datafusion::optimizer::simplify_expressions::{ExprSimplifier, SimplifyContext};
 use datafusion_common::tree_node::{Transformed, TransformedResult, TreeNode, TreeNodeRecursion};
 use datafusion_common::{DFSchema, Result, ScalarValue};
@@ -36,7 +36,12 @@ pub(crate) fn convert_session_timestamp_casts(
     plan: LogicalPlan,
     config: &ConfigOptions,
 ) -> Result<LogicalPlan> {
-    let Some(timezone) = config.execution.time_zone.as_deref() else {
+    let Some(timezone) = config
+        .execution
+        .time_zone
+        .as_ref()
+        .map(ConfigTimeZone::as_str)
+    else {
         return Ok(plan);
     };
     let timezone = &arrow_timezone_label(timezone);

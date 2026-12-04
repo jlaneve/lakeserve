@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use arrow::array::{Array, ArrayRef, AsArray, MapArray, StructArray, make_array};
 use arrow::datatypes::{DataType, FieldRef};
-use datafusion_common::utils::{normalize_float_for_equality, normalize_float_zero};
+use datafusion_common::float_semantics::{normalize_floats, normalize_floats_for_equality};
 use datafusion_common::{Result, ScalarValue, internal_err};
 use datafusion_expr::{
     ColumnarValue, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDFImpl, Signature, Volatility,
@@ -91,11 +91,11 @@ impl ScalarUDFImpl for NormalizeFloatKeys {
 }
 
 fn normalize(array: &ArrayRef) -> Result<ArrayRef> {
-    normalize_with(array, normalize_float_zero)
+    normalize_with(array, normalize_floats)
 }
 
 pub(crate) fn canonical_ordering_floats(array: &ArrayRef) -> Result<ArrayRef> {
-    normalize_with(array, normalize_float_for_equality)
+    normalize_with(array, normalize_floats_for_equality)
 }
 
 fn normalize_with(array: &ArrayRef, leaf: fn(&ArrayRef) -> ArrayRef) -> Result<ArrayRef> {

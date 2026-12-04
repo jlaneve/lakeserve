@@ -13,6 +13,7 @@ use lakeserve_common_datafusion::options::{
     AutoDistinctRewrite, SINGLE_DISTINCT_TO_GROUP_BY, SessionDefaults, option_entries,
 };
 use lakeserve_common_datafusion::session::parallelism::{Parallelism, TARGET_PARTITIONS};
+use lakeserve_common_datafusion::utils::datetime::config_time_zone;
 use lakeserve_plan::resolver::PlanResolver;
 use lakeserve_sql_analyzer::parser::parse_native_config_value;
 use log::warn;
@@ -380,7 +381,7 @@ fn set_spark_config(ctx: &SessionContext, kv: Vec<KeyValue>) -> SparkResult<Conf
         // timestamps and to render adjusted timestamps in the session zone; Lakeserve otherwise
         // keeps the session timezone only in `PlanConfig`, leaving `execution.time_zone` unset. The
         // optimizer rules read it as the session time zone.
-        let session_timezone = spark.plan_config()?.session_timezone.to_string();
+        let session_timezone = config_time_zone(&spark.plan_config()?.session_timezone)?;
         ctx.state_ref()
             .write()
             .config_mut()
@@ -510,7 +511,7 @@ fn unset_spark_config(ctx: &SessionContext, keys: Vec<String>) -> SparkResult<Co
         // Unsetting `spark.sql.session.timeZone` reverts it toward the default, so re-sync
         // `execution.time_zone` to the now-effective session zone instead of leaving the last
         // explicitly-set value behind. Mirrors the sync in `set_spark_config`.
-        let session_timezone = spark.plan_config()?.session_timezone.to_string();
+        let session_timezone = config_time_zone(&spark.plan_config()?.session_timezone)?;
         ctx.state_ref()
             .write()
             .config_mut()

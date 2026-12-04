@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use datafusion::arrow::compute::CastOptions;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::common::Result;
 use datafusion::common::tree_node::{Transformed, TreeNode};
@@ -77,6 +78,11 @@ fn rewrite_projection(
             {
                 return unchanged();
             }
+            // The options checked above, which the rewritten casts keep.
+            let cast_options = CastOptions {
+                safe: false,
+                format_options: datafusion::common::format::DEFAULT_FORMAT_OPTIONS,
+            };
             let from = cast.expr().data_type(&schema)?;
             let utc_unit = match cast.cast_type() {
                 DataType::Timestamp(unit, Some(zone))
@@ -92,14 +98,14 @@ fn rewrite_projection(
                 let scaled: Arc<dyn PhysicalExpr> = Arc::new(CastExpr::new(
                     Arc::clone(cast.expr()),
                     DataType::Timestamp(unit, None),
-                    Some(cast.cast_options().clone()),
+                    Some(cast_options.clone()),
                 ));
                 let integer: Arc<dyn PhysicalExpr> =
                     Arc::new(CastExpr::new(scaled, DataType::Int64, None));
                 Arc::new(CastExpr::new_with_target_field(
                     integer,
                     cast.return_field(&schema)?,
-                    Some(cast.cast_options().clone()),
+                    Some(cast_options),
                 ))
             } else if CorrelationCast::supports(&from, cast.cast_type()) {
                 let field = cast.return_field(&schema)?;

@@ -259,7 +259,8 @@ pub(crate) fn ensure_merge_metadata_columns(
                         .with_projection(projection)
                         .with_filters(scan.filters.clone())
                         .with_fetch(scan.fetch)
-                        .with_statistics_requests(scan.statistics_requests.clone())
+                        .with_skip(scan.skip)
+                        .with_statistics_requests((*scan.statistics_requests).clone())
                         .build()?,
                 );
                 return Ok(Transformed::yes(new_scan));

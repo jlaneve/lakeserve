@@ -531,7 +531,11 @@ mod tests {
         let options = ArrowReaderOptions::new()
             .with_page_index_policy(parquet::file::metadata::PageIndexPolicy::Required);
         let metadata = reader.get_metadata(Some(&options)).await.unwrap();
-        assert!(metadata.offset_index().is_some());
+        assert!(
+            metadata
+                .page_index()
+                .is_some_and(|index| index.has_offset_indexes())
+        );
         let index = page_index_range(&metadata).unwrap();
         // The slices of the footer and page index, not the blocks of data before them.
         let slices = index.start / (64 << 10)..(file.len() as u64).div_ceil(64 << 10);

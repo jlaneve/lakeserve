@@ -317,7 +317,7 @@ fn apply_execution_options(options: &mut ConfigOptions, config: &AppConfig) -> R
         .execution
         .use_row_number_estimates_to_optimize_partitioning;
     execution.listing_table_ignore_subdirectory = false;
-    super::apply_parquet_config(&mut execution.parquet, &config.parquet);
+    super::apply_parquet_config(&mut execution.parquet, &config.parquet)?;
 
     let optimizer = &mut options.optimizer;
     optimizer.join_reordering = config.optimizer.enable_join_swap;
@@ -335,6 +335,7 @@ fn apply_execution_options(options: &mut ConfigOptions, config: &AppConfig) -> R
 #[expect(clippy::unwrap_used)]
 mod tests {
     use datafusion::common::extensions_options;
+    use datafusion::common::parquet_config::{DFParquetCompression, DFTimeUnit};
     use datafusion::config::ConfigExtension;
 
     use super::*;
@@ -375,8 +376,8 @@ mod tests {
         assert!(!parquet.enable_page_index);
         assert_eq!(parquet.metadata_size_hint, Some(32768));
         assert!(parquet.pushdown_filters);
-        assert_eq!(parquet.compression.as_deref(), Some("gzip(3)"));
-        assert_eq!(parquet.coerce_int96.as_deref(), Some("us"));
+        assert_eq!(parquet.compression, Some(DFParquetCompression::Gzip(3)));
+        assert_eq!(parquet.coerce_int96, Some(DFTimeUnit::Microsecond));
         assert_eq!(options.optimizer.hash_join_single_partition_threshold, 1024);
         assert_eq!(options.execution.meta_fetch_concurrency.get(), 512);
         let test = options.extensions.get::<TestOptions>().unwrap();

@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use datafusion::arrow::datatypes::{DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
+use datafusion::arrow::datatypes::{
+    DataType, Field, Fields, Metadata, Schema, SchemaRef, TimeUnit,
+};
 use datafusion::catalog::Session;
 use datafusion::datasource::physical_plan::ParquetSource;
 use datafusion::datasource::physical_plan::parquet::Int96Coercer;
@@ -115,16 +117,15 @@ impl ReadFormat for ParquetReadFormat {
         files: &[ListingFileSample<'_>],
         _compression: CompressionTypeVariant,
     ) -> Result<SchemaRef> {
-        let options = self.options.clone().into_table_options();
+        let options = self.options.clone().into_table_options()?;
         fail_for_encryption_factory(&options)?;
 
-        let coerce_int96 = options
+        let coerce_int96 = options.global.coerce_int96.map(TimeUnit::from);
+        let coerce_int96_tz = options
             .global
-            .coerce_int96
-            .as_deref()
-            .map(parse_coerce_int96_string)
-            .transpose()?;
-        let coerce_int96_tz = options.global.coerce_int96_tz.as_deref().map(Arc::from);
+            .coerce_int96_tz
+            .as_ref()
+            .map(|tz| Arc::from(tz.as_str()));
 
         let cache_manager = &ctx.runtime_env().cache_manager;
         let metadata_size_hint = options.global.metadata_size_hint;
@@ -205,8 +206,8 @@ impl ReadFormat for ParquetReadFormat {
             .config_options()
             .execution
             .time_zone
-            .as_deref()
-            .unwrap_or("UTC");
+            .as_ref()
+            .map_or("UTC", |tz| tz.as_str());
         normalize_widened_timestamp_timezones(&mut schemas, session_timezone);
 
         // TODO: Retag inferred microsecond-only adjusted-to-UTC timestamps with Spark's session
@@ -245,7 +246,7 @@ impl ReadFormat for ParquetReadFormat {
         file_schema: SchemaRef,
         _compression: CompressionTypeVariant,
     ) -> Result<ListingFileMeta> {
-        let options = self.options.clone().into_table_options();
+        let options = self.options.clone().into_table_options()?;
         let metadata_cache = file_metadata_cache_for(&ctx.runtime_env().cache_manager, url);
         let metadata = DFParquetMetadata::new(store, object)
             .with_metadata_size_hint(options.global.metadata_size_hint)
@@ -262,7 +263,7 @@ impl ReadFormat for ParquetReadFormat {
     }
 
     async fn scan(&self, ctx: &dyn Session, mut input: ListingScanInput) -> Result<FileScanConfig> {
-        let options = self.options.clone().into_table_options();
+        let options = self.options.clone().into_table_options()?;
         fail_for_encryption_factory(&options)?;
 
         let mut source =
@@ -506,25 +507,10 @@ fn clear_metadata(schema: Schema) -> Schema {
         .fields()
         .iter()
         .map(|field| {
-            Arc::new(field.as_ref().clone().with_metadata(Default::default())) // clear meta
+            Arc::new(field.as_ref().clone().with_metadata(Metadata::default())) // clear meta
         })
         .collect::<Fields>();
     Schema::new(fields)
-}
-
-/// Parses `coerce_int96` setting into an Arrow [`TimeUnit`].
-///
-/// This is adapted from DataFusion's Parquet data source implementation.
-fn parse_coerce_int96_string(setting: &str) -> Result<TimeUnit> {
-    match setting.to_lowercase().as_str() {
-        "ns" => Ok(TimeUnit::Nanosecond),
-        "us" => Ok(TimeUnit::Microsecond),
-        "ms" => Ok(TimeUnit::Millisecond),
-        "s" => Ok(TimeUnit::Second),
-        _ => Err(DataFusionError::Configuration(format!(
-            "Unknown or unsupported parquet `coerce_int96` setting: {setting}. Valid values are: ns, us, ms, and s."
-        ))),
-    }
 }
 
 #[cfg(test)]

@@ -23,6 +23,7 @@ use datafusion::physical_optimizer::update_aggr_exprs::OptimizeAggregateOrder;
 use datafusion::physical_optimizer::window_topn::WindowTopN;
 use lakeserve_common_datafusion::history::CardinalityHistory;
 
+use crate::aggregate_result_join_keys::AggregateResultJoinKeys;
 use crate::barrier::EnforceBarrierPartitioning;
 use crate::collect_left::RewriteCollectLeftHashJoin;
 use crate::empty_inputs::PropagateEmptyInputs;
@@ -40,6 +41,7 @@ use crate::projection_pushdown::ContextSafeProjectionPushdown;
 use crate::select_semi_join_build_side::SelectSemiJoinBuildSide;
 pub use crate::statistics::{statistics_registry, statistics_registry_with_history};
 
+mod aggregate_result_join_keys;
 mod barrier;
 mod collect_left;
 mod correlation_cast;
@@ -101,6 +103,7 @@ pub fn get_physical_optimizers(
     }
     rules.push(Arc::new(JoinSelection::new()));
     rules.push(Arc::new(SelectSemiJoinBuildSide));
+    rules.push(Arc::new(AggregateResultJoinKeys));
     rules.push(Arc::new(LimitedDistinctAggregation::new()));
     rules.push(Arc::new(correlation_cast::OptimizeCorrelationCasts));
     rules.push(Arc::new(FilterPushdown::new()));

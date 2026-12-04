@@ -13,6 +13,10 @@ listed. [docs/README.md](docs/README.md#versions) says what a version number pro
 
 ### Faster
 
+- A correlated scalar subquery compared with `=`, such as TPC-H Q2's `ps_supplycost = (SELECT
+  min(ps_supplycost) ... WHERE p_partkey = ps_partkey)`, aggregates only the groups that the outer
+  query's rows have, where it aggregated every group and joined them after: Q2 runs nearly twice as
+  fast at SF=100 and over three times as fast at SF=1000.
 - Without a block cache directory (`block_cache.disk.path = ""`), contiguous small Parquet pages
   that one read asks for together are fetched with one request instead of one each, which cuts
   the requests of a cold scan of files with large row groups by up to ten times.

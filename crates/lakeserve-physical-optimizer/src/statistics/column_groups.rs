@@ -461,6 +461,7 @@ mod plan_tests {
     use datafusion::physical_plan::aggregates::{AggregateExec, AggregateMode, PhysicalGroupBy};
     use datafusion::physical_plan::filter::FilterExec;
     use datafusion::physical_plan::joins::{HashJoinExec, PartitionMode};
+    use datafusion::physical_plan::statistics::{StatisticsArgs, StatisticsContext};
 
     use super::*;
     use crate::statistics::statistics_registry;
@@ -527,8 +528,8 @@ mod plan_tests {
     }
 
     fn rows(plan: &Arc<dyn ExecutionPlan>) -> Result<Option<usize>> {
-        Ok(statistics_registry()
-            .compute_base(plan.as_ref())?
+        Ok(StatisticsContext::new_with_registry(statistics_registry())
+            .compute(plan.as_ref(), &StatisticsArgs::new())?
             .num_rows
             .get_value()
             .copied())
@@ -580,8 +581,10 @@ mod plan_tests {
         assert_eq!(rows(&join_partsupp(Arc::clone(&reporting))?)?, Some(60_000));
         let plain = lineitem(None);
         assert_eq!(
-            statistics_registry().compute_base(aggregate(reporting)?.as_ref())?,
-            statistics_registry().compute_base(aggregate(plain)?.as_ref())?
+            StatisticsContext::new_with_registry(statistics_registry())
+                .compute(aggregate(reporting)?.as_ref(), &StatisticsArgs::new())?,
+            StatisticsContext::new_with_registry(statistics_registry())
+                .compute(aggregate(plain)?.as_ref(), &StatisticsArgs::new())?
         );
         // A count of other columns bounds nothing.
         let other = lineitem(Some(vec![(&[1, 2], 300)]));

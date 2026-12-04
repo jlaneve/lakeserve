@@ -126,7 +126,11 @@ impl Input {
         context: &dyn PhysicalOptimizerContext,
     ) -> Result<Option<Self>> {
         let stats = match planning_statistics_registry(context) {
-            Some(registry) => Arc::clone(registry.compute(plan.as_ref())?.base_arc()),
+            Some(registry) => Arc::clone(
+                StatisticsContext::new_with_registry(registry.clone())
+                    .compute_extended(plan.as_ref(), &StatisticsArgs::new())?
+                    .base_arc(),
+            ),
             None => StatisticsContext::new().compute(plan.as_ref(), &StatisticsArgs::new())?,
         };
         let Some(&rows) = stats.num_rows.get_value() else {

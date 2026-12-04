@@ -246,6 +246,7 @@ mod plan_tests {
     use datafusion::physical_plan::ExecutionPlan;
     use datafusion::physical_plan::aggregates::{AggregateExec, AggregateMode, PhysicalGroupBy};
     use datafusion::physical_plan::filter::FilterExec;
+    use datafusion::physical_plan::statistics::{StatisticsArgs, StatisticsContext};
 
     use crate::statistics::statistics_registry;
     use crate::statistics::tests::table;
@@ -274,7 +275,8 @@ mod plan_tests {
             lit(threshold),
         ));
         let filter: Arc<dyn ExecutionPlan> = Arc::new(FilterExec::try_new(predicate, aggregate)?);
-        let statistics = statistics_registry().compute_base(filter.as_ref())?;
+        let statistics = StatisticsContext::new_with_registry(statistics_registry())
+            .compute(filter.as_ref(), &StatisticsArgs::new())?;
         Ok(*statistics.num_rows.get_value().unwrap_or(&usize::MAX))
     }
 

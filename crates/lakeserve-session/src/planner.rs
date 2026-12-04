@@ -6,7 +6,8 @@ use datafusion::catalog::Session;
 use datafusion::common::config::TableParquetOptions;
 use datafusion::datasource::memory::MemorySourceConfig;
 use datafusion::datasource::physical_plan::ParquetSource;
-use datafusion::execution::context::QueryPlanner;
+use datafusion::execution::context::{QueryPlanner, SessionState};
+use datafusion::execution::session_state::SessionStateBuilder;
 use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
 use datafusion::physical_expr::expressions::Column;
 use datafusion::physical_expr::scalar_subquery::ScalarSubqueryExpr;
@@ -14,6 +15,7 @@ use datafusion::physical_expr::{
     LexOrdering, OrderingRequirements, PhysicalExpr, PhysicalSortExpr,
 };
 use datafusion::physical_optimizer::output_requirements::OutputRequirementExec;
+use datafusion::physical_plan::operator_statistics::StatisticsRegistry;
 use datafusion::physical_plan::projection::ProjectionExec;
 use datafusion::physical_plan::sorts::sort::SortExec;
 use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
@@ -82,6 +84,10 @@ impl QueryPlanner for ExtensionQueryPlanner {
             Box::new(crate::optimizer::distinct_membership::DistinctMembership),
         ];
         let logical_plan = rewrite_plan(&rewriters, logical_plan.clone(), session).await?;
+        let without_registry = without_statistics_registry(session);
+        let session = without_registry
+            .as_ref()
+            .map_or(session, |state| state as &dyn Session);
         let extension_planners: Vec<Arc<dyn ExtensionPlanner + Send + Sync>> = vec![
             Arc::new(IcebergPhysicalPlanner),
             Arc::new(SystemTablePhysicalPlanner),
@@ -93,6 +99,26 @@ impl QueryPlanner for ExtensionQueryPlanner {
         let plan = planner.create_physical_plan(&logical_plan, session).await?;
         ensure_scalar_subquery_nullability(plan)
     }
+}
+
+/// The session to plan with in place of `session` if it has a statistics registry and
+/// `datafusion.optimizer.use_statistics_registry` is off: the same session with an empty registry.
+///
+/// DataFusion's optimizer rules estimate with the session's registry whatever the option says,
+/// and Lakeserve's rules estimate with it only when the option is on (see
+/// `planning_statistics_registry`). A session that turns it off plans with each operator's own
+/// estimate in both, as DataFusion's rules did when they read the option.
+fn without_statistics_registry(session: &dyn Session) -> Option<SessionState> {
+    if session.config_options().optimizer.use_statistics_registry {
+        return None;
+    }
+    let state = session.as_any().downcast_ref::<SessionState>()?;
+    state.statistics_registry()?;
+    Some(
+        SessionStateBuilder::new_from_existing(state.clone())
+            .with_statistics_registry(StatisticsRegistry::new())
+            .build(),
+    )
 }
 
 #[expect(deprecated)]
@@ -676,6 +702,58 @@ mod tests {
                 plan.output_partitioning().partition_count(),
                 partitions.unwrap_or(7)
             );
+        }
+        Ok(())
+    }
+
+    /// A statistics provider that counts the plans it is asked about.
+    #[derive(Debug)]
+    struct Counting(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl datafusion::physical_plan::operator_statistics::StatisticsProvider for Counting {
+        fn compute_statistics(
+            &self,
+            _plan: &dyn ExecutionPlan,
+            _child_stats: &[datafusion::physical_plan::operator_statistics::ExtendedStatistics],
+        ) -> datafusion_common::Result<
+            datafusion::physical_plan::operator_statistics::StatisticsResult,
+        > {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(datafusion::physical_plan::operator_statistics::StatisticsResult::Delegate)
+        }
+    }
+
+    #[tokio::test]
+    async fn the_statistics_registry_option_decides_whether_datafusions_rules_use_the_registry()
+    -> datafusion_common::Result<()> {
+        use datafusion_expr::{LogicalPlan, lit};
+
+        for enabled in [true, false] {
+            let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut config = SessionConfig::new();
+            config.options_mut().optimizer.use_statistics_registry = enabled;
+            let state = SessionStateBuilder::new()
+                .with_config(config)
+                .with_query_planner(new_query_planner())
+                .with_statistics_registry(StatisticsRegistry::with_providers(vec![Arc::new(
+                    Counting(Arc::clone(&asked)),
+                )]))
+                .build();
+            let side = |name: &str| -> datafusion_common::Result<LogicalPlan> {
+                LogicalPlanBuilder::values(vec![vec![lit(1i64)]])?
+                    .alias(name)?
+                    .build()
+            };
+            // Join selection estimates the sides of the join.
+            let logical = LogicalPlanBuilder::from(side("a")?)
+                .cross_join(side("b")?)?
+                .build()?;
+            state
+                .query_planner()
+                .create_physical_plan(&logical, &state)
+                .await?;
+            let asked = asked.load(std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(asked > 0, enabled, "asked {asked} times");
         }
         Ok(())
     }

@@ -680,7 +680,10 @@ impl GraphBuilder {
             .statistics_registry
             .as_ref()
             .filter(|_| grouped)
-            .map(|registry| registry.compute(plan.as_ref()))
+            .map(|registry| {
+                StatisticsContext::new_with_registry(registry.clone())
+                    .compute_extended(plan.as_ref(), &StatisticsArgs::new())
+            })
             .transpose()?;
         let (stats, initial_cardinality, base_cardinality) = if let Some(estimate) = grouped_stats
             && let Some(&rows) = estimate.base().num_rows.get_value()
@@ -778,7 +781,8 @@ impl GraphBuilder {
                 input = Arc::clone(filter.input());
             }
             let rows = |plan: &Arc<dyn ExecutionPlan>| -> Result<Option<usize>> {
-                let statistics = registry.compute(plan.as_ref())?;
+                let statistics = StatisticsContext::new_with_registry(registry.clone())
+                    .compute_extended(plan.as_ref(), &StatisticsArgs::new())?;
                 Ok(statistics.base().num_rows.get_value().copied())
             };
             if let (Some(filtered), Some(rows)) = (rows(&plan)?, rows(&input)?)

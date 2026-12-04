@@ -331,6 +331,7 @@ mod tests {
     use datafusion::execution::object_store::ObjectStoreUrl;
     use datafusion::physical_expr::expressions::{in_list, lit};
     use datafusion::physical_plan::ExecutionPlan;
+    use datafusion::physical_plan::statistics::{StatisticsArgs, StatisticsContext};
     use lakeserve_common_datafusion::scan::FileRows;
 
     use super::*;
@@ -404,7 +405,9 @@ mod tests {
             builder = builder.with_file(file);
         }
         let plan: Arc<dyn ExecutionPlan> = DataSourceExec::from_data_source(builder.build());
-        Ok(statistics_registry().compute_base(plan.as_ref())?.num_rows)
+        Ok(StatisticsContext::new_with_registry(statistics_registry())
+            .compute(plan.as_ref(), &StatisticsArgs::new())?
+            .num_rows)
     }
 
     fn flag() -> Arc<dyn PhysicalExpr> {
@@ -508,7 +511,9 @@ mod tests {
             builder = builder.with_file(file);
         }
         let plan: Arc<dyn ExecutionPlan> = DataSourceExec::from_data_source(builder.build());
-        Ok(statistics_registry().compute_base(plan.as_ref())?.num_rows)
+        Ok(StatisticsContext::new_with_registry(statistics_registry())
+            .compute(plan.as_ref(), &StatisticsArgs::new())?
+            .num_rows)
     }
 
     #[test]

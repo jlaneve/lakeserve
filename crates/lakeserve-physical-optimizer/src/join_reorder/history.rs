@@ -201,6 +201,7 @@ mod tests {
     use datafusion::physical_expr::expressions::{BinaryExpr, Column, Literal};
     use datafusion::physical_plan::filter::FilterExec;
     use datafusion::physical_plan::joins::{HashJoinExec, PartitionMode};
+    use datafusion::physical_plan::statistics::{StatisticsArgs, StatisticsContext};
     use datafusion::physical_plan::{ExecutionPlan, PhysicalExpr, collect};
     use lakeserve_common_datafusion::history::{
         CardinalityHistory, Feedback, HistoryOptions, Observation, observe,
@@ -412,7 +413,9 @@ mod tests {
 
         // The statistics registry gives the joins the rows observed too.
         let registry = statistics_registry_with_history(Some(Arc::clone(&history)));
-        let statistics = registry.compute_base(plan.as_ref()).unwrap();
+        let statistics = StatisticsContext::new_with_registry(registry.clone())
+            .compute(plan.as_ref(), &StatisticsArgs::new())
+            .unwrap();
         assert_eq!(statistics.num_rows.get_value(), Some(&100));
     }
 
@@ -495,11 +498,15 @@ mod tests {
         // A tenth more fact rows in a later snapshot: the join is expected a tenth larger.
         let grown = star(&tables, 2, FACT_ROWS * 11 / 10).await;
         let registry = statistics_registry_with_history(Some(Arc::clone(&history)));
-        let statistics = registry.compute_base(grown.as_ref()).unwrap();
+        let statistics = StatisticsContext::new_with_registry(registry.clone())
+            .compute(grown.as_ref(), &StatisticsArgs::new())
+            .unwrap();
         assert_eq!(statistics.num_rows.get_value(), Some(&110));
         // Twice as many is past the drift: the estimate stands.
         let doubled = star(&tables, 3, FACT_ROWS * 2).await;
-        let statistics = registry.compute_base(doubled.as_ref()).unwrap();
+        let statistics = StatisticsContext::new_with_registry(registry.clone())
+            .compute(doubled.as_ref(), &StatisticsArgs::new())
+            .unwrap();
         assert_ne!(statistics.num_rows.get_value(), Some(&200));
     }
 
@@ -776,6 +783,7 @@ mod own_filter_tests {
     }
 
     /// An inner join on `on` that collects `build` and holds `filter` as its dynamic filter.
+    #[expect(deprecated)]
     fn join_filling(
         build: Arc<dyn ExecutionPlan>,
         probe: Arc<dyn ExecutionPlan>,

@@ -360,6 +360,7 @@ mod tests {
     use datafusion::physical_expr::execution_props::ExecutionProps;
     use datafusion::physical_expr::projection::ProjectionExprs;
     use datafusion::physical_plan::projection::ProjectionExpr;
+    use datafusion::physical_plan::statistics::{StatisticsArgs, StatisticsContext};
     use datafusion::prelude::col;
     use lakeserve_common_datafusion::scan::ColumnSamples;
 
@@ -412,7 +413,8 @@ mod tests {
             vec![ProjectionExpr::new(code, "code")],
             DataSourceExec::from_data_source(config),
         )?);
-        let statistics = statistics_registry().compute_base(plan.as_ref())?;
+        let statistics = StatisticsContext::new_with_registry(statistics_registry())
+            .compute(plan.as_ref(), &StatisticsArgs::new())?;
         assert_eq!(
             statistics.column_statistics[0].distinct_count,
             Precision::Inexact(25)
@@ -442,7 +444,8 @@ mod tests {
             input,
             schema,
         )?);
-        let statistics = statistics_registry().compute_base(plan.as_ref())?;
+        let statistics = StatisticsContext::new_with_registry(statistics_registry())
+            .compute(plan.as_ref(), &StatisticsArgs::new())?;
         assert_eq!(statistics.num_rows, Precision::Inexact(10));
         Ok(())
     }

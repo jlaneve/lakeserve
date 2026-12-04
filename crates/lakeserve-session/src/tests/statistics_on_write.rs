@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use datafusion::common::stats::Precision;
+use datafusion::physical_plan::statistics::{StatisticsArgs, StatisticsContext};
 use lakeserve_iceberg::cache::{IcebergMetadataCache, IcebergMetadataCacheOptions};
 use lakeserve_iceberg::spec::TableMetadata;
 use lakeserve_plan::config::PlanConfig;
@@ -61,8 +62,10 @@ pub(super) async fn estimated_rows(tables: &Tables, sql: &str) -> Result<Precisi
     let plan = from_ast_statement(parse_one_statement(sql)?)?;
     let NamedPlan { plan, .. } = resolver.resolve_named_plan(plan).await?;
     let plan = tables.session.state().create_physical_plan(&plan).await?;
-    let statistics = lakeserve_physical_optimizer::statistics::statistics_registry()
-        .compute_base(plan.as_ref())?;
+    let statistics = StatisticsContext::new_with_registry(
+        lakeserve_physical_optimizer::statistics::statistics_registry(),
+    )
+    .compute(plan.as_ref(), &StatisticsArgs::new())?;
     Ok(statistics.num_rows)
 }
 

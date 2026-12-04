@@ -7,15 +7,16 @@ use datafusion::common::{Result, Statistics};
 use datafusion::physical_optimizer::PhysicalOptimizerContext;
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_plan::operator_statistics::{
-    ExtendedStatistics, FilterStatisticsProvider, StatisticsProvider, StatisticsRegistry,
-    StatisticsResult,
+    ExtendedStatistics, StatisticsProvider, StatisticsRegistry, StatisticsResult,
 };
 use datafusion::physical_plan::statistics::{ChildStats, StatisticsArgs, StatisticsContext};
 use lakeserve_common_datafusion::history::CardinalityHistory;
 use lakeserve_common_datafusion::statistics::planning_statistics_registry;
 
 pub use self::expression::{ExpressionStatisticsProvider, GroupStatisticsProvider};
-pub use self::filter::{ConjunctStatisticsProvider, ScanStatisticsProvider};
+pub use self::filter::{
+    ConjunctStatisticsProvider, FilterStatisticsProvider, ScanStatisticsProvider,
+};
 pub use self::history::HistoryStatisticsProvider;
 pub use self::join::EquiJoinStatisticsProvider;
 pub use self::subquery::EstimateScalarSubqueries;
@@ -80,7 +81,8 @@ impl SessionStatistics<'_> {
 
     pub(crate) fn compute(&self, plan: &dyn ExecutionPlan) -> Result<Arc<Statistics>> {
         match &self.registry {
-            Some(registry) => Ok(Arc::clone(registry.compute(plan)?.base_arc())),
+            Some(registry) => StatisticsContext::new_with_registry(registry.clone().into_owned())
+                .compute(plan, &StatisticsArgs::new()),
             None => StatisticsContext::new().compute(plan, &StatisticsArgs::new()),
         }
     }

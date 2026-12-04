@@ -275,6 +275,9 @@ fn wanted_keys(limit: &GroupLimitExec) -> usize {
 /// The query of the keys of at most [`wanted_keys`] groups of the input of `limit`, which reads
 /// at most `rows` rows of each of its partitions: a grouping without aggregates under a limit,
 /// whose partial aggregation of each partition stops once it has seen that many groups.
+// DataFusion keeps the soft limit of a grouping without aggregates internal to its optimizer
+// (`try_optimize_distinct_soft_limit`); `with_limit_options` sets it on plans built by hand.
+#[expect(deprecated)]
 fn key_query(limit: &GroupLimitExec, rows: usize) -> Result<Plan> {
     let wanted = wanted_keys(limit);
     // A copy of the input that runs apart from the plan: the plan runs it again, as it was.
@@ -449,9 +452,8 @@ fn produced_filters(plan: &Plan) -> HashSet<u64> {
 /// The statistics of `plan` as planning estimates them, if it does.
 fn statistics_of(plan: &Plan, state: &SessionState) -> Option<Arc<Statistics>> {
     let statistics = match planning_statistics_registry(state) {
-        Some(registry) => registry
-            .compute(plan.as_ref())
-            .map(|statistics| Arc::clone(statistics.base_arc())),
+        Some(registry) => StatisticsContext::new_with_registry(registry.clone())
+            .compute(plan.as_ref(), &StatisticsArgs::new()),
         None => StatisticsContext::new().compute(plan.as_ref(), &StatisticsArgs::new()),
     };
     statistics

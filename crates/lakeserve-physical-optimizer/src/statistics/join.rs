@@ -525,7 +525,8 @@ mod tests {
     }
 
     fn estimated_rows(plan: &Arc<dyn ExecutionPlan>) -> Result<Option<usize>> {
-        let statistics = statistics_registry().compute(plan.as_ref())?;
+        let statistics = StatisticsContext::new_with_registry(statistics_registry())
+            .compute_extended(plan.as_ref(), &StatisticsArgs::new())?;
         Ok(statistics.base().num_rows.get_value().copied())
     }
 
@@ -689,7 +690,8 @@ mod tests {
         let orders = equals_one(table("o", 1000, &[1000, 3]), 1)?;
         let lineitem = equals_one(table("l", 4000, &[1000, 50]), 1)?;
         let plan = join(lineitem, orders, &[(0, 0)], JoinType::Inner)?;
-        let statistics = statistics_registry().compute_base(plan.as_ref())?;
+        let statistics = StatisticsContext::new_with_registry(statistics_registry())
+            .compute(plan.as_ref(), &StatisticsArgs::new())?;
         // 26 rows of four 8-byte columns.
         assert_eq!(statistics.total_byte_size, Precision::Inexact(26 * 8 * 4));
         assert_eq!(

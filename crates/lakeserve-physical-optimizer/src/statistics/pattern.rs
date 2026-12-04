@@ -142,6 +142,7 @@ mod tests {
     use datafusion::physical_expr::expressions::{Column, LikeExpr, lit};
     use datafusion::physical_plan::ExecutionPlan;
     use datafusion::physical_plan::filter::FilterExec;
+    use datafusion::physical_plan::statistics::{StatisticsArgs, StatisticsContext};
     use datafusion_datasource::source::DataSourceExec;
     use lakeserve_common_datafusion::scan::ColumnSamples;
 
@@ -194,7 +195,8 @@ mod tests {
 
     fn filtered_rows(plan: Arc<dyn ExecutionPlan>, pattern: &str) -> Result<usize> {
         let filter: Arc<dyn ExecutionPlan> = Arc::new(FilterExec::try_new(like(pattern), plan)?);
-        let statistics = statistics_registry().compute_base(filter.as_ref())?;
+        let statistics = StatisticsContext::new_with_registry(statistics_registry())
+            .compute(filter.as_ref(), &StatisticsArgs::new())?;
         Ok(*statistics.num_rows.get_value().unwrap_or(&usize::MAX))
     }
 
@@ -219,7 +221,8 @@ mod tests {
     #[test]
     fn scans_estimate_the_patterns_they_apply_from_their_samples() -> Result<()> {
         let plan = scan_with(names(200, 10), Some(like("%green%")));
-        let statistics = statistics_registry().compute_base(plan.as_ref())?;
+        let statistics = StatisticsContext::new_with_registry(statistics_registry())
+            .compute(plan.as_ref(), &StatisticsArgs::new())?;
         assert_eq!(statistics.num_rows, Precision::Inexact(50));
         Ok(())
     }

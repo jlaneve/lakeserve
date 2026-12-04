@@ -21,8 +21,7 @@ use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{DataFusionError, Result, ScalarValue, exec_err};
 use datafusion::execution::memory_pool::MemoryLimit;
 use datafusion::execution::{SendableRecordBatchStream, SessionStateBuilder};
-use datafusion::physical_optimizer::PhysicalOptimizerRule;
-use datafusion::physical_optimizer::sanity_checker::SanityCheckPlan;
+use datafusion::physical_optimizer::sanity_checker::check_plan_tree_sanity;
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
 use datafusion::physical_plan::scalar_subquery::ScalarSubqueryExec;
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
@@ -670,7 +669,7 @@ impl JobRunner for DistributedJobRunner {
         let render = |plan: &dyn ExecutionPlan, one_line: bool| {
             let display = displayable(plan)
                 .set_show_statistics(show_statistics)
-                .set_statistics_registry(registry);
+                .set_statistics_registry(registry.cloned().unwrap_or_default());
             if one_line {
                 display.one_line().to_string()
             } else {
@@ -873,8 +872,7 @@ async fn place(
                 local_queries.running(),
             )
             .await?;
-            let placed = match SanityCheckPlan::new()
-                .optimize(Arc::clone(&prepared), state.config_options())
+            let placed = match check_plan_tree_sanity(&prepared, &state.config_options().optimizer)
             {
                 Ok(_) => prepared,
                 Err(e) => {

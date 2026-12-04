@@ -214,6 +214,7 @@ mod tests {
     use datafusion::physical_plan::aggregates::{AggregateMode, PhysicalGroupBy};
     use datafusion::physical_plan::filter::FilterExec;
     use datafusion::physical_plan::scalar_subquery::ScalarSubqueryLink;
+    use datafusion::physical_plan::statistics::{StatisticsArgs, StatisticsContext};
 
     use super::*;
     use crate::statistics::statistics_registry;
@@ -263,8 +264,8 @@ mod tests {
             Some(ScalarValue::Float64(Some(50.5)))
         );
         // Half of 1 to 100 lies above it.
-        let rows = statistics_registry()
-            .compute_base(filter.as_ref())?
+        let rows = StatisticsContext::new_with_registry(statistics_registry())
+            .compute(filter.as_ref(), &StatisticsArgs::new())?
             .num_rows;
         assert!(
             rows.get_value()

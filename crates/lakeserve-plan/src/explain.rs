@@ -146,7 +146,7 @@ impl CollectedPlan {
             };
             displayable
                 .set_show_statistics(with_stats)
-                .set_statistics_registry(registry)
+                .set_statistics_registry(registry.cloned().unwrap_or_default())
                 .set_show_schema(with_schema)
                 .indent(verbose)
                 .to_string()
@@ -246,7 +246,7 @@ impl PhysicalOptimizerRule for PhysicalPlanObserver {
         let display = |plan: &dyn ExecutionPlan, show_statistics, show_schema| {
             displayable(plan)
                 .set_show_statistics(show_statistics)
-                .set_statistics_registry(registry)
+                .set_statistics_registry(registry.cloned().unwrap_or_default())
                 .set_show_schema(show_schema)
                 .indent(true)
                 .to_string()

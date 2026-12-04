@@ -100,7 +100,8 @@ pub(super) struct LiteralRanges {
 }
 
 /// What the comparisons among `conjuncts` of a column with literals keep, for the columns of types
-/// that DataFusion's interval analysis does not cover, as decimals, and the other conjuncts. The
+/// that DataFusion's interval analysis does not cover, as decimals, and for columns compared
+/// through a cast, and the other conjuncts. The
 /// comparisons of a column bound one range of it, as PostgreSQL's `clauselist_selectivity` pairs a
 /// column's lower and upper bounds, which keeps the part of the column's range it overlaps, as
 /// Trino's `ComparisonStatsCalculator` estimates it.
@@ -181,18 +182,19 @@ fn literal_bound(
 )> {
     let binary = expr.downcast_ref::<BinaryExpr>()?;
     // A cast of the column, as a comparison with a value of a wider type has, keeps its order.
-    let (column, value, op) = match (
-        column_of(binary.left()),
-        binary.right().downcast_ref::<Literal>(),
-    ) {
-        (Some(column), Some(value)) => (column, value, *binary.op()),
+    let (compared, value, op) = match binary.right().downcast_ref::<Literal>() {
+        Some(value) if column_of(binary.left()).is_some() => (binary.left(), value, *binary.op()),
         _ => (
-            column_of(binary.right())?,
+            binary.right(),
             binary.left().downcast_ref::<Literal>()?,
             binary.op().swap()?,
         ),
     };
-    if is_datatype_supported(schema.field(column.index()).data_type()) {
+    let column = column_of(compared)?;
+    // DataFusion's interval analysis estimates the comparisons of a column of a type that it
+    // covers, but not through a cast that may lose values (apache/datafusion#25531), such as the
+    // cast of an integer to a double that a comparison with a double gives it.
+    if compared.is::<Column>() && is_datatype_supported(schema.field(column.index()).data_type()) {
         return None;
     }
     let statistics = input.column_statistics.get(column.index())?;

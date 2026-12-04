@@ -10,6 +10,7 @@ use lakeserve_function::scalar::array::spark_array::SparkArray;
 use lakeserve_function::scalar::map::map_entries::SparkMapEntries;
 use lakeserve_function::scalar::map::map_from::{SparkMapFromArrays, SparkMapFromEntries};
 use lakeserve_function::scalar::map::str_to_map::StrToMap;
+use lakeserve_function::scalar::spark_struct_rename::SparkStructRename;
 
 use crate::config::MapKeyDedupPolicy;
 use crate::error::{PlanError, PlanResult};
@@ -215,7 +216,7 @@ fn cast_list_value_nullability(
         }
         _ => return Ok(expr),
     };
-    Ok(cast(expr, target_type))
+    Ok(with_value_nullability(expr, target_type, nullable))
 }
 
 fn cast_map_entries_value_nullability(
@@ -238,7 +239,7 @@ fn cast_map_entries_value_nullability(
         _ => return Ok(expr),
     };
     if changed {
-        Ok(cast(expr, target_type))
+        Ok(with_value_nullability(expr, target_type, nullable))
     } else {
         Ok(expr)
     }
@@ -292,7 +293,22 @@ fn cast_map_value_nullability(
             .clone()
             .with_data_type(DataType::Struct(fields)),
     );
-    Ok(cast(expr, DataType::Map(entries_field, keys_sorted)))
+    Ok(with_value_nullability(
+        expr,
+        DataType::Map(entries_field, keys_sorted),
+        value_contains_null,
+    ))
+}
+
+/// `expr` as `target_type`, which differs from its type in whether its values are nullable only.
+/// Values that hold no nulls are relabeled non-null rather than cast: DataFusion 56 refuses to
+/// cast a nullable struct in a list or map to a non-null one.
+fn with_value_nullability(expr: expr::Expr, target_type: DataType, nullable: bool) -> expr::Expr {
+    if nullable {
+        cast(expr, target_type)
+    } else {
+        ScalarUDF::from(SparkStructRename::new(target_type)).call(vec![expr])
+    }
 }
 
 fn with_nullable(field: &FieldRef, nullable: bool) -> FieldRef {

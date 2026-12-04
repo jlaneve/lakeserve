@@ -10,6 +10,7 @@ use datafusion_common::tree_node::{
     Transformed, TransformedResult, TreeNode, TreeNodeRecursion, TreeNodeRewriter,
 };
 use datafusion_common::{Column, Result, ScalarValue, not_impl_err, plan_datafusion_err};
+use datafusion_expr::expr_rewriter::strip_outer_reference;
 use datafusion_expr::logical_plan::{FetchType, SkipType};
 use datafusion_expr::utils::{conjunction, split_conjunction};
 use datafusion_expr::{
@@ -290,6 +291,9 @@ impl ExistsRewriter<'_> {
                 expr => Ok(Transformed::no(expr)),
             })
             .data()?;
+        // The pulled-up filters keep their outer references (since DataFusion 56), which become
+        // the join's own columns once the subquery's are qualified with its alias.
+        let predicate = strip_outer_reference(predicate);
         let query = LogicalPlanBuilder::from(query)
             .alias(alias.clone())?
             .build()?;

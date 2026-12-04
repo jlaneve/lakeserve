@@ -230,6 +230,12 @@ impl PlanResolver<'_> {
         } else {
             return Err(self.cannot_safely_cast(&source, target, table, path));
         };
+        if matches!(target, DataType::Map(_, _)) {
+            // The keys and values already hold the target types and were checked for nulls one
+            // by one: the map takes the target's fields, including a non-null value, which a cast
+            // from a nullable value refuses since DataFusion 56 casts the structs in maps by name.
+            return Ok(ScalarUDF::from(SparkStructRename::new(target.clone())).call(vec![value]));
+        }
         Ok(cast(value, target.clone()))
     }
 

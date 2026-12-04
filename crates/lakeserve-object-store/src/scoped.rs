@@ -658,6 +658,7 @@ impl ObjectStore for ScopedObjectStore {
             meta,
             range,
             attributes,
+            extensions,
         } = result;
         let payload = match payload {
             GetResultPayload::Stream(stream) => GetResultPayload::Stream(
@@ -672,6 +673,7 @@ impl ObjectStore for ScopedObjectStore {
             meta,
             range,
             attributes,
+            extensions,
         })
     }
 

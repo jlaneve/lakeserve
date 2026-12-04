@@ -71,6 +71,7 @@ impl RuntimeAwareObjectStore {
                 meta,
                 range,
                 attributes,
+                extensions,
             } => GetResult {
                 payload: GetResultPayload::Stream(
                     RuntimeAwareStream::new(move |_| stream, (), self.handle.clone()).boxed(),
@@ -78,6 +79,7 @@ impl RuntimeAwareObjectStore {
                 meta,
                 range,
                 attributes,
+                extensions,
             },
         }
     }
@@ -477,6 +479,7 @@ mod tests {
             Ok(PutResult {
                 e_tag: None,
                 version: None,
+                extensions: Default::default(),
             })
         }
 
@@ -717,6 +720,7 @@ mod tests {
             Ok(PutResult {
                 e_tag: None,
                 version: None,
+                extensions: Default::default(),
             })
         }
 

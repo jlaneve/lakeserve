@@ -225,6 +225,7 @@ fn put_durably(path: &std::path::Path, payload: &PutPayload, create: bool) -> Re
     Ok(PutResult {
         e_tag: Some(etag(&metadata)),
         version: None,
+        extensions: Default::default(),
     })
 }
 
@@ -325,7 +326,8 @@ fn generic(message: String) -> object_store::Error {
     }
 }
 
-/// The tag the local file system gives an object, from its inode, modification time and size.
+/// The tag the local file system gives an object, from its inode, modification time and size,
+/// quoted as object_store 0.14 quotes it.
 fn etag(metadata: &std::fs::Metadata) -> String {
     #[cfg(unix)]
     let inode = std::os::unix::fs::MetadataExt::ino(metadata);
@@ -338,7 +340,7 @@ fn etag(metadata: &std::fs::Metadata) -> String {
         .and_then(|mtime| mtime.duration_since(SystemTime::UNIX_EPOCH).ok())
         .unwrap_or_default()
         .as_micros();
-    format!("{inode:x}-{mtime:x}-{size:x}")
+    format!("\"{inode:x}-{mtime:x}-{size:x}\"")
 }
 
 #[cfg(test)]

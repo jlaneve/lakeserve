@@ -188,18 +188,24 @@ fn client(options: &ClientOptions) -> Result<reqwest::Client> {
         let mut proxy = reqwest::Proxy::all(url).map_err(error)?;
         if let Some(pem) = get(ClientConfigKey::ProxyCaCertificate) {
             let certificate = reqwest::Certificate::from_pem(pem.as_bytes()).map_err(error)?;
-            builder = builder.add_root_certificate(certificate);
+            builder = builder.tls_certs_merge(std::iter::once(certificate));
         }
         if let Some(excludes) = get(ClientConfigKey::ProxyExcludes) {
             proxy = proxy.no_proxy(reqwest::NoProxy::from_string(&excludes));
         }
         builder = builder.proxy(proxy);
     }
+    if flag(get(ClientConfigKey::NoSystemCertificates))? {
+        builder = builder.tls_certs_only(std::iter::empty());
+    }
     if let Some(timeout) = duration(get(ClientConfigKey::Timeout))? {
         builder = builder.timeout(timeout);
     }
     if let Some(timeout) = duration(get(ClientConfigKey::ConnectTimeout))? {
         builder = builder.connect_timeout(timeout);
+    }
+    if let Some(timeout) = duration(get(ClientConfigKey::ReadTimeout))? {
+        builder = builder.read_timeout(timeout);
     }
     if let Some(timeout) = duration(get(ClientConfigKey::PoolIdleTimeout))? {
         builder = builder.pool_idle_timeout(timeout);

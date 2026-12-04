@@ -43,7 +43,7 @@ use datafusion::physical_plan::placeholder_row::PlaceholderRowExec;
 use datafusion::physical_plan::projection::ProjectionExec;
 use datafusion::physical_plan::union::UnionExec;
 use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties, Partitioning};
-use datafusion_datasource::file_scan_config::output_partitioning_from_partition_fields;
+use datafusion_datasource::file_scan_config::output_range_partitioning_from_split_points;
 use lakeserve_common_datafusion::scan::{
     ColumnGroupStatistics, FileBounds, FileBucket, FileBuckets, ScanTable, parquet_reader_factory,
     sampled_columns, uncached_parquet_reader_factory,
@@ -2257,10 +2257,11 @@ impl IcebergScan {
 
         if !clean_files.is_empty() {
             let partitioned_files = self.create_merge_partitioned_files(&store_ctx, clean_files)?;
-            let file_groups = partitioned_files
-                .into_iter()
-                .map(|file| FileGroup::from(vec![file]))
-                .collect::<Vec<_>>();
+            // A group for each file (its path is the first partition value), in the order of the
+            // partition values, so that the groups are ranges of them.
+            let file_count = partitioned_files.len();
+            let (file_groups, split_points) = FileGroup::new(partitioned_files)
+                .group_by_partition_values_with_split_points(file_count);
             let mut delete_scan = self.clone();
             if self.has_row_lineage() {
                 delete_scan.arrow_schema = Arc::new(crate::row_lineage::append_lineage_fields(
@@ -2272,11 +2273,11 @@ impl IcebergScan {
                 file_column_name.as_str(),
                 Arc::clone(&reader_factory),
             );
-            let output_partitioning = output_partitioning_from_partition_fields(
+            let output_partitioning = output_range_partitioning_from_split_points(
                 parquet_source.table_schema().table_schema(),
                 parquet_source.table_schema().table_partition_cols(),
-                file_groups.len(),
-            )
+                split_points,
+            )?
             .unwrap_or_else(|| Partitioning::UnknownPartitioning(file_groups.len()));
             let file_scan_config =
                 FileScanConfigBuilder::new(object_store_url.clone(), parquet_source)

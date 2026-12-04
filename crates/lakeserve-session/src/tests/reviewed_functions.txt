@@ -7,6 +7,10 @@
 # functions-window and spark crates of the DataFusion fork) for reads of randomness, the
 # clock, the environment, the host and state that outlives a call, and reading what the search
 # found. The functions were not each read line by line.
+# timezone, new in DataFusion 56, was read on 2026-12-04: a cast of its input to its constant zone
+# with the default cast options, and to_local_time for an input with a time zone.
+# spark_struct_rename, which map functions now plan, was read on 2026-12-04: it relabels the fields of
+# its argument as its target type (which its Hash and Eq cover) and copies no value.
 #
 # A name here says nothing of a function whose value depends on the order of its rows
 # (first_value, array_agg, mode on a tie): that is for the rules of fingerprints to tell.
@@ -347,6 +351,7 @@ scalar spark_rlike
 scalar spark_round
 scalar spark_signum
 scalar spark_sqrt
+scalar spark_struct_rename
 scalar spark_time_bucket
 scalar spark_time_diff
 scalar spark_time_trunc
@@ -380,6 +385,7 @@ scalar theta_difference
 scalar theta_intersection
 scalar theta_sketch_estimate
 scalar theta_union
+scalar timezone
 scalar to_char
 scalar to_csv
 scalar to_date

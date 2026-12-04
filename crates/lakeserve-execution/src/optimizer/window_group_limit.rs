@@ -957,15 +957,15 @@ mod tests {
             .check(|t| ranked(t, rn.clone(), r().lt_eq(lit(2u64)), &[]), false)
             .await;
         assert!(plan.contains("PartitionedTopKExec"), "{plan}");
-        // It leaves DENSE_RANK, which this rule cuts.
+        // Since DataFusion 56 it takes DENSE_RANK too.
         let dense = over(dense_rank(), &["k1"], o);
         let plan = sessions
             .check(
                 |t| ranked(t, dense.clone(), r().lt_eq(lit(2u64)), &[]),
-                true,
+                false,
             )
             .await;
-        assert!(!plan.contains("PartitionedTopKExec"), "{plan}");
+        assert!(plan.contains("PartitionedTopKExec"), "{plan}");
     }
 
     #[tokio::test]

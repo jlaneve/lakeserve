@@ -818,7 +818,12 @@ mod tests {
                 } else {
                     JoinType::LeftSemi
                 },
-                PartitionMode::Partitioned,
+                // DataFusion builds null-aware joins with their build side collected only.
+                if null_aware {
+                    PartitionMode::CollectLeft
+                } else {
+                    PartitionMode::Partitioned
+                },
             )
             .with_null_aware(null_aware)
             .build_exec()

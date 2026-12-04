@@ -238,8 +238,14 @@ mod tests {
         .unwrap();
         let plan = reset_for_rerun(Arc::new(join)).unwrap();
         assert_eq!(filter.current().unwrap().to_string(), "true");
-        // The reset join starts without a filter: nothing would update the scan's.
-        assert!(plan.dynamic_expressions_produced().is_empty());
+        // The reset join keeps its filter, reset as DataFusion resets a join's state: the
+        // rerun's build fills it again.
+        let produced = plan.dynamic_expressions_produced();
+        assert_eq!(produced.len(), 1);
+        let produced = produced[0]
+            .downcast_ref::<DynamicFilterPhysicalExpr>()
+            .unwrap();
+        assert_eq!(produced.current().unwrap().to_string(), "true");
     }
 
     fn batch() -> RecordBatch {

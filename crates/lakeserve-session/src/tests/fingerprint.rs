@@ -382,9 +382,11 @@ async fn averages_preserve_the_underlying_aggregate_order_sensitivity() -> Resul
         )
         .await?;
 
+    // DataFusion's avg says that the order of its rows is nothing to it: an average of decimals
+    // follows from the rows.
     let exact = fingerprints(&tables, "SELECT k, avg(v) FROM t GROUP BY k").await?;
     assert!(root_of(&exact)?.is_some(), "{exact}");
-    assert!(exact.contains("one of several"), "{exact}");
+    assert!(!exact.contains("one of several"), "{exact}");
     // A sum of floating-point numbers depends on the order in which they are added.
     let rounded = fingerprints(&tables, "SELECT k, avg(f) FROM t GROUP BY k").await?;
     let root = rounded.lines().next().unwrap_or_default();

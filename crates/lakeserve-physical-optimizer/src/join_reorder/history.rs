@@ -957,11 +957,14 @@ mod own_filter_tests {
             SortExec::new(ordering, joined).with_fetch(Some(3)),
         ));
         run(&tables, &plan).await;
-        // The sort's filter and the join's reached the scan of `f`.
-        assert_eq!(filled_in_scans(&plan), 2);
+        // The sort's filter and the join's reached the scan of `f`, and the sort's that of `d1`
+        // through the join's keys, as DataFusion 56 pushes it.
+        assert_eq!(filled_in_scans(&plan), 3);
         let (exact, lower_bounds) = split(&observe(&plan));
-        assert_eq!(exact, vec![5]);
-        assert_eq!(lower_bounds.len(), 2);
+        // `d1` is below the sort's filter too: its 5 rows are a lower bound, as are the join's
+        // and the scan of `f`.
+        assert!(exact.is_empty(), "{exact:?}");
+        assert_eq!(lower_bounds, vec![5, 100, 100]);
     }
 
     #[tokio::test]
@@ -1000,11 +1003,13 @@ mod own_filter_tests {
             .unwrap(),
         ));
         run(&tables, &plan).await;
-        assert_eq!(filled_in_scans(&plan), 2);
+        // The aggregation's filter reaches the scans of `f` and, through the join's keys, of `d1`,
+        // as DataFusion 56 pushes it; the join's that of `f`.
+        assert_eq!(filled_in_scans(&plan), 3);
         let (exact, lower_bounds) = split(&observe(&plan));
-        // `d1` and the minimum; the join and the scan of `f` are below the aggregation's filter.
-        assert_eq!(exact, vec![1, 5]);
-        assert_eq!(lower_bounds.len(), 2);
+        // The minimum; `d1`, the join and the scan of `f` are below the aggregation's filter.
+        assert_eq!(exact, vec![1]);
+        assert_eq!(lower_bounds, vec![5, 100, 100]);
     }
 
     /// The 5 groups of `k1` of `d1` below 5 joined to the 100,000 rows of `f`, joined to the 1,000

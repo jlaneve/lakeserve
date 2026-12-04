@@ -89,6 +89,9 @@ mod tests {
             ProductFunction::new().into(),
             Regr::new(RegrType::Slope, "regr_slope").into(),
             SkewnessFunc::new().into(),
+            // SparkAvg inherits the order sensitivity of DataFusion's avg, which says since
+            // DataFusion 56 that the order is nothing to it.
+            SparkAvg::new().into(),
             ThetaIntersectionAggFunction::new().into(),
             ThetaSketchAggFunction::new().into(),
             ThetaUnionAggFunction::new().into(),
@@ -97,8 +100,6 @@ mod tests {
         ];
         let one_order: Vec<AggregateUDF> = vec![
             super::checked_sum::CheckedSum::default().into(),
-            // SparkAvg inherits the upstream aggregate's ordering requirement.
-            SparkAvg::new().into(),
             // Of the rows that share the greatest key, the first to come gives the value.
             MaxByFunction::new().into(),
             MinByFunction::new().into(),
